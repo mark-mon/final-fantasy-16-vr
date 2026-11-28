@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <vector>
 #include <algorithm>
+#include <cfloat>
 #include "imgui.h"
 
 namespace vrkit { namespace menu { namespace core {
@@ -10,6 +11,9 @@ namespace vrkit { namespace menu { namespace core {
 namespace {
 Settings g_s;
 ImGuiContext* g_im = nullptr;
+ImFont* g_body = nullptr;      // body text
+ImFont* g_heading = nullptr;   // Ornate theme: serif for the title, tabs and key hints (null: body font)
+float g_headingPx = 0.f;       // size the heading font was rasterised at
 bool g_open = false;
 int g_page = 0, g_sel = 0;
 LARGE_INTEGER g_qpf, g_last;
@@ -74,11 +78,31 @@ bool InitImGui(const Settings& s) {
             if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES && (f = io.Fonts->AddFontFromFileTTF(path, s.fontPx * os))) break;
         }
     }
-    if (!f) { ImFontConfig fc; fc.SizePixels = s.fontPx * os; io.Fonts->AddFontDefault(&fc); }
+    if (!f) { ImFontConfig fc; fc.SizePixels = s.fontPx * os; f = io.Fonts->AddFontDefault(&fc); }
+    g_body = f;
+    g_heading = nullptr;
+    if (s.theme == Settings::Theme::Ornate && GetWindowsDirectoryW(win, MAX_PATH)) {
+        g_headingPx = s.fontPx * 1.35f;   // largest heading size; smaller uses scale this down (stays sharp)
+        for (const std::wstring& name : s.headingFonts) {
+            std::wstring p = std::wstring(win) + L"\\Fonts\\" + name;
+            WideCharToMultiByte(CP_UTF8, 0, p.c_str(), -1, path, sizeof(path), nullptr, nullptr);
+            if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES && (g_heading = io.Fonts->AddFontFromFileTTF(path, g_headingPx * os))) {
+                Log("vrkit: menu heading font %ls", name.c_str());
+                break;
+            }
+        }
+    }
+    io.FontDefault = g_body;
     io.FontGlobalScale = 1.f / os;
     ImGuiStyle& st = ImGui::GetStyle();
-    st.WindowRounding = 14.f; st.WindowBorderSize = 0.f; st.WindowPadding = ImVec2(0, 0);
-    st.Colors[ImGuiCol_WindowBg] = ImVec4(0.07f, 0.08f, 0.11f, s.backgroundAlpha);
+    st.WindowBorderSize = 0.f; st.WindowPadding = ImVec2(0, 0);
+    if (s.theme == Settings::Theme::Ornate) {
+        st.WindowRounding = 0.f;                                   // the panel is painted by BuildOrnate
+        st.Colors[ImGuiCol_WindowBg] = ImVec4(0, 0, 0, 0);
+    } else {
+        st.WindowRounding = 14.f;
+        st.Colors[ImGuiCol_WindowBg] = ImVec4(0.07f, 0.08f, 0.11f, s.backgroundAlpha);
+    }
     QueryPerformanceFrequency(&g_qpf); QueryPerformanceCounter(&g_last);
     return true;
 }
@@ -103,6 +127,175 @@ bool UpdateInput() {
     return true;
 }
 
+// ------------------------------------------------------------------------------------------------ Ornate theme
+namespace {
+// FF16-style palette: warm near-black panel, parchment text, muted gold accents.
+const ImU32 kCream = IM_COL32(236, 229, 214, 255), kDim = IM_COL32(150, 142, 128, 255), kGold = IM_COL32(205, 174, 112, 255),
+            kGoldSoft = IM_COL32(205, 174, 112, 110), kGoldFaint = IM_COL32(205, 174, 112, 45), kWarn = IM_COL32(222, 150, 90, 255);
+
+// Hairline that fades out towards both ends (FF16's dividers).
+void FadeLine(ImDrawList* dl, float x0, float x1, float y, ImU32 col, float th = 1.5f) {
+    const float xm = (x0 + x1) * 0.5f;
+    const ImU32 clear = col & ~IM_COL32_A_MASK;
+    dl->AddRectFilledMultiColor(ImVec2(x0, y), ImVec2(xm, y + th), clear, col, col, clear);
+    dl->AddRectFilledMultiColor(ImVec2(xm, y), ImVec2(x1, y + th), col, clear, clear, col);
+}
+void Diamond(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled = true) {
+    if (filled) dl->AddQuadFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), col);
+    else dl->AddQuad(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), col, 1.5f);
+}
+// Letter-spaced text in the heading font (tracking in pixels between characters).
+float SpacedWidth(ImFont* f, float size, const std::string& t, float tracking) {
+    float w = 0.f;
+    for (size_t i = 0; i < t.size(); ++i) w += f->CalcTextSizeA(size, FLT_MAX, 0.f, &t[i], &t[i] + 1).x + (i + 1 < t.size() ? tracking : 0.f);
+    return w;
+}
+void SpacedText(ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 col, const std::string& t, float tracking) {
+    for (size_t i = 0; i < t.size(); ++i) {
+        dl->AddText(f, size, p, col, &t[i], &t[i] + 1);
+        p.x += f->CalcTextSizeA(size, FLT_MAX, 0.f, &t[i], &t[i] + 1).x + tracking;
+    }
+}
+std::string Upper(std::string t) { for (char& c : t) if (c >= 'a' && c <= 'z') c = (char)(c - 32); return t; }
+void Arrow(ImDrawList* dl, ImVec2 c, float r, bool right, ImU32 col) {
+    const float d = right ? 1.f : -1.f;
+    dl->AddTriangleFilled(ImVec2(c.x + d * r, c.y), ImVec2(c.x - d * r * 0.6f, c.y - r), ImVec2(c.x - d * r * 0.6f, c.y + r), col);
+}
+
+void BuildOrnate() {
+    const float W = (float)g_s.texW, H = (float)g_s.texH, fp = g_s.fontPx, pad = fp * 0.9f;
+    ImFont* hf = g_heading ? g_heading : g_body;
+    const float hBase = g_heading ? g_headingPx : fp;   // heading sizes are fractions of this
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const int a = (int)(255.f * g_s.backgroundAlpha);
+    // panel: warm near-black, a touch lighter at the top; double hairline gold frame with corner diamonds
+    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(W, H), IM_COL32(22, 19, 16, a), IM_COL32(22, 19, 16, a), IM_COL32(8, 7, 6, a),
+                                IM_COL32(8, 7, 6, a));
+    const float f1 = fp * 0.32f, f2 = fp * 0.5f;
+    dl->AddRect(ImVec2(f1, f1), ImVec2(W - f1, H - f1), kGoldSoft, 0.f, 0, 1.5f);
+    dl->AddRect(ImVec2(f2, f2), ImVec2(W - f2, H - f2), kGoldFaint, 0.f, 0, 1.f);
+    for (ImVec2 c : { ImVec2(f1, f1), ImVec2(W - f1, f1), ImVec2(f1, H - f1), ImVec2(W - f1, H - f1) }) Diamond(dl, c, fp * 0.16f, kGold);
+
+    // title: letter-spaced serif capitals, centred, with an ornamental divider
+    float y = pad * 0.8f;
+    const std::string title = Upper(g_s.title);
+    const float tSize = hBase * 0.95f, tTrack = fp * 0.12f;
+    const float tw = SpacedWidth(hf, tSize, title, tTrack);
+    SpacedText(dl, hf, tSize, ImVec2((W - tw) * 0.5f, y), kCream, title, tTrack);
+    y += tSize * 1.12f;
+    FadeLine(dl, W * 0.18f, W * 0.82f, y, kGold);
+    Diamond(dl, ImVec2(W * 0.5f, y + 0.75f), fp * 0.17f, kGold);
+    y += fp * 0.32f;
+    if (g_s.statusLine) {
+        const std::string st = g_s.statusLine();
+        const float ss = fp * 0.72f;
+        const ImVec2 sz = g_body->CalcTextSizeA(ss, FLT_MAX, 0.f, st.c_str());
+        dl->AddText(g_body, ss, ImVec2((W - sz.x) * 0.5f, y), kDim, st.c_str());
+        y += ss * 1.25f;
+    }
+    // page tabs: centred spaced capitals; the current one cream with a short gold rule and a diamond
+    auto pages = Options::Get().Pages();
+    const float pSize = hBase * 0.62f, pTrack = fp * 0.09f, pGap = fp * 1.3f;
+    float total = 0.f;
+    std::vector<float> widths;
+    for (auto& p : pages) { widths.push_back(SpacedWidth(hf, pSize, Upper(p), pTrack)); total += widths.back(); }
+    total += pGap * (pages.empty() ? 0 : (float)pages.size() - 1);
+    y += fp * 0.25f;
+    float x = (W - total) * 0.5f;
+    for (int p = 0; p < (int)pages.size(); ++p) {
+        const bool cur = p == g_page;
+        SpacedText(dl, hf, pSize, ImVec2(x, y), cur ? kCream : kDim, Upper(pages[p]), pTrack);
+        if (cur) {
+            const float uy = y + pSize * 1.18f;
+            FadeLine(dl, x - fp * 0.3f, x + widths[p] + fp * 0.3f, uy, kGold, 2.f);
+            Diamond(dl, ImVec2(x + widths[p] * 0.5f, uy + 1.f), fp * 0.11f, kGold);
+        }
+        x += widths[p] + pGap;
+    }
+    y += pSize * 1.75f;
+    FadeLine(dl, pad, W - pad, y, kGoldSoft);
+    y += fp * 0.45f;
+
+    // option rows
+    auto items = PageItems(g_page);
+    const float rowH = fp * 1.35f, listTop = y, listBottom = H - fp * 5.0f;
+    const int visibleRows = (std::max)(1, (int)((listBottom - listTop) / rowH));
+    const int first = (std::max)(0, (std::min)(g_sel - visibleRows / 2, (int)items.size() - visibleRows));
+    auto& opts = Options::Get().All();
+    const float lx = pad + fp * 0.7f;   // labels start after the marker column
+    for (int r = first; r < (int)items.size() && r < first + visibleRows; ++r) {
+        Option& o = opts[items[r]];
+        const float ry = listTop + (r - first) * rowH;
+        const bool sel = r == g_sel;
+        if (sel) {
+            // highlight: gold wash fading to the right, a thin gold rule above and below, a diamond marker
+            const float bx0 = pad * 0.6f, bx1 = W - pad * 0.6f, by0 = ry - fp * 0.12f, by1 = ry + rowH - fp * 0.22f;
+            dl->AddRectFilledMultiColor(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(205, 174, 112, 70), IM_COL32(205, 174, 112, 0),
+                                        IM_COL32(205, 174, 112, 0), IM_COL32(205, 174, 112, 70));
+            FadeLine(dl, bx0, bx1, by0, kGoldSoft, 1.f);
+            FadeLine(dl, bx0, bx1, by1, kGoldSoft, 1.f);
+            Diamond(dl, ImVec2(pad + fp * 0.2f, (by0 + by1) * 0.5f), fp * 0.15f, kGold);
+        }
+        dl->AddText(g_body, fp, ImVec2(lx, ry), sel ? kCream : IM_COL32(214, 207, 192, 255), o.label.c_str());
+        const std::string v = o.type == OptType::Action ? std::string("Run") : Options::Get().DisplayText(o);
+        const ImVec2 vs = g_body->CalcTextSizeA(fp, FLT_MAX, 0.f, v.c_str());
+        const bool arrows = sel && o.type != OptType::Action;
+        const float ar = fp * 0.2f, agap = fp * 0.45f;
+        float vx = W - pad - vs.x - (arrows ? agap + ar : 0.f);
+        const float cy = ry + vs.y * 0.52f;
+        if (arrows) {
+            Arrow(dl, ImVec2(vx - agap, cy), ar, false, kGold);
+            Arrow(dl, ImVec2(W - pad - ar * 0.4f, cy), ar, true, kGold);
+        } else if (sel && o.type == OptType::Action) {
+            Diamond(dl, ImVec2(vx - agap, cy), ar * 0.8f, kGold, false);
+        }
+        dl->AddText(g_body, fp, ImVec2(vx, ry), sel ? kGold : kCream, v.c_str());
+        if (o.needsRestart) {
+            const char* rs = "restart";
+            const float rsz = fp * 0.7f;
+            const ImVec2 rw = g_body->CalcTextSizeA(rsz, FLT_MAX, 0.f, rs);
+            dl->AddText(g_body, rsz, ImVec2(vx - (arrows ? agap + ar * 2.f : 0.f) - rw.x - fp * 0.6f, ry + (fp - rsz) * 0.6f), kWarn, rs);
+        }
+    }
+    if (items.empty()) dl->AddText(g_body, fp, ImVec2(lx, listTop), kDim, "(nothing on this page)");
+    // more rows above / below: small gold arrows at the right edge of the list
+    if (first > 0) dl->AddTriangleFilled(ImVec2(W - pad * 0.5f, listTop - fp * 0.35f), ImVec2(W - pad * 0.5f - fp * 0.18f, listTop - fp * 0.1f),
+                                         ImVec2(W - pad * 0.5f + fp * 0.18f, listTop - fp * 0.1f), kGoldSoft);
+    if (first + visibleRows < (int)items.size()) {
+        const float by = listTop + visibleRows * rowH - fp * 0.2f;
+        dl->AddTriangleFilled(ImVec2(W - pad * 0.5f, by + fp * 0.25f), ImVec2(W - pad * 0.5f - fp * 0.18f, by),
+                              ImVec2(W - pad * 0.5f + fp * 0.18f, by), kGoldSoft);
+    }
+
+    // help for the selected option
+    const float hy = H - fp * 4.4f;
+    FadeLine(dl, pad, W - pad, hy - fp * 0.3f, kGoldSoft);
+    if (!items.empty()) {
+        const Option& o = opts[items[(std::min)(g_sel, (int)items.size() - 1)]];
+        std::string h = o.help;
+        if (!o.key.empty()) h += (h.empty() ? "" : "   ") + std::string("[") + o.key + "]";
+        ImGui::SetCursorScreenPos(ImVec2(pad, hy));
+        ImGui::PushTextWrapPos(W - pad);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kDim));
+        ImGui::TextWrapped("%s", h.c_str());
+        ImGui::PopStyleColor(); ImGui::PopTextWrapPos();
+    }
+    // controls: small spaced capitals, centred, separated by gold diamonds
+    const char* hints[] = { "A  CHANGE", "Y  UNDO", "LB / RB  PAGE", "B  CLOSE" };
+    const float kSize = hBase * 0.48f, kTrack = fp * 0.05f, kGap = fp * 0.9f;
+    float kw = 0.f;
+    for (const char* k : hints) kw += SpacedWidth(hf, kSize, k, kTrack);
+    kw += kGap * 3;
+    float kx = (W - kw) * 0.5f;
+    const float ky = H - fp * 1.25f;
+    for (int i = 0; i < 4; ++i) {
+        SpacedText(dl, hf, kSize, ImVec2(kx, ky), kDim, hints[i], kTrack);
+        kx += SpacedWidth(hf, kSize, hints[i], kTrack);
+        if (i < 3) { Diamond(dl, ImVec2(kx + kGap * 0.5f, ky + kSize * 0.55f), fp * 0.08f, kGoldSoft); kx += kGap; }
+    }
+}
+}  // namespace
+
 void BuildFrame() {
     ImGui::SetCurrentContext(g_im);
     ImGuiIO& io = ImGui::GetIO();
@@ -113,6 +306,7 @@ void BuildFrame() {
     const float W = (float)g_s.texW, H = (float)g_s.texH, pad = g_s.fontPx * 0.6f;
     ImGui::SetNextWindowPos(ImVec2(0, 0)); ImGui::SetNextWindowSize(ImVec2(W, H));
     ImGui::Begin("##vrkit", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar);
+    if (g_s.theme == Settings::Theme::Ornate) { BuildOrnate(); ImGui::End(); ImGui::Render(); return; }
     const ImU32 cText = IM_COL32(235, 238, 245, 255), cDim = IM_COL32(150, 158, 175, 255), cAcc = IM_COL32(110, 180, 255, 255),
                 cSel = IM_COL32(60, 90, 140, 255), cWarn = IM_COL32(255, 190, 90, 255);
     ImDrawList* dl = ImGui::GetWindowDrawList();

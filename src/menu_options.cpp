@@ -168,6 +168,7 @@ bool Init(ID3D12Device* dev, int framesInFlight) {
     Register();
     vrkit::menu::Settings s;
     s.title = "FF16 VR " FF16VR_VERSION;
+    s.theme = vrkit::menu::Settings::Theme::Ornate;   // FF16-style panel (dark, gold hairlines, serif headings)
     s.configPath = vr::g_gameDir + L"\\config.txt";
     s.statusLine = [] {
         char b[160];

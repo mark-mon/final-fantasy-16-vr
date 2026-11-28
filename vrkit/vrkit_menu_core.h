@@ -5,6 +5,7 @@
 #pragma once
 #include <string>
 #include <functional>
+#include <vector>
 #include "vrkit_input.h"
 
 namespace vrkit { namespace menu {
@@ -18,6 +19,12 @@ struct Settings {
     std::wstring configPath;            // where Options::Save writes on close (empty: not saved)
     std::function<std::string()> statusLine;   // optional line under the title (fps, version...)
     input::Settings input;
+    // Look of the panel. Default: the original rounded blue-grey panel. Ornate: a dark, sharp-cornered panel with
+    // hairline gold frame, fading dividers, diamond markers and letter-spaced serif headings (FF16-style); fonts are
+    // Windows' own (headingFonts tried in order from %WINDIR%\Fonts, Segoe UI for the body), nothing is bundled.
+    enum class Theme { Default, Ornate };
+    Theme theme = Theme::Default;
+    std::vector<std::wstring> headingFonts = { L"pala.ttf", L"georgia.ttf", L"cambria.ttc" };
 };
 
 namespace core {
