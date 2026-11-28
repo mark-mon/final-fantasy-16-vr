@@ -182,16 +182,16 @@ void BuildOrnate() {
     const float tSize = hBase * 0.95f, tTrack = fp * 0.12f;
     const float tw = SpacedWidth(hf, tSize, title, tTrack);
     SpacedText(dl, hf, tSize, ImVec2((W - tw) * 0.5f, y), kCream, title, tTrack);
-    y += tSize * 1.12f;
+    y += tSize * 1.2f;
     FadeLine(dl, W * 0.18f, W * 0.82f, y, kGold);
     Diamond(dl, ImVec2(W * 0.5f, y + 0.75f), fp * 0.17f, kGold);
-    y += fp * 0.32f;
+    y += fp * 0.55f;   // the status line sits in its own band below the divider (run 339: it touched the diamond)
     if (g_s.statusLine) {
         const std::string st = g_s.statusLine();
         const float ss = fp * 0.72f;
         const ImVec2 sz = g_body->CalcTextSizeA(ss, FLT_MAX, 0.f, st.c_str());
         dl->AddText(g_body, ss, ImVec2((W - sz.x) * 0.5f, y), kDim, st.c_str());
-        y += ss * 1.25f;
+        y += ss * 1.5f;
     }
     // page tabs: centred spaced capitals; the current one cream with a short gold rule and a diamond
     auto pages = Options::Get().Pages();
