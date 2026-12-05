@@ -190,6 +190,9 @@ bool HistFind(float2 uv, float z, out float2 hu, out float hw) {
     if (eh.z >= -1e-6) return false;
     hu = ToUv(eh, hTan);
     float2 scale = float2((dTan.y - dTan.x) / (hTan.y - hTan.x), (dTan.w - dTan.z) / (hTan.w - hTan.z));
+    // landing tolerance: 0.75 output px, but at least 0.75 of a depth texel (the history depth is render size: a point
+    // placed with its texel's depth lands up to half a texel off on a slanted surface)
+    float tol = 0.75 * max(1.0, OutSz.x * KeySz.z);
     bool ok = false;
     [unroll] for (int it = 0; it < 4; it++) {
         if (!ok && Inside(hu)) {
@@ -197,7 +200,7 @@ bool HistFind(float2 uv, float z, out float2 hu, out float hw) {
             float3 ed = ToEye(ToWorld(EyeRay(hu, hTan) * hz, hRight, hUp, hBack, hPos), dRight, dUp, dBack, dPos);
             if (ed.z < -1e-6) {
                 float2 miss = uv - ToUv(ed, dTan);
-                if (length(miss * OutSz.xy) < 0.75) { ok = true; hw = -ed.z; }
+                if (length(miss * OutSz.xy) < tol) { ok = true; hw = -ed.z; }
                 else hu += miss * scale;
             }
         }

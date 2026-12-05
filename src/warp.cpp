@@ -510,7 +510,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     const Eye& held = own ? g_held[dest] : src;
     ID3D12Resource* histTex = own ? histColor : srcColor;
     ID3D12Resource* histDepth = own ? g_heldDepth[dest] : g_depth[source][Cur(source)];
-    const bool stats = g_rcRb && g_rcRbState == 0 && (g_rcRuns % 180) == 1;
+    const bool stats = g_rcRb && g_rcRbState == 0 && (g_rcRuns % 181) == 1;
     ReconConstants c{};
     PutEye4(c.dRight, c.dUp, c.dBack, c.dPos, dst);
     PutEye4(c.sRight, c.sUp, c.sBack, c.sPos, src);
