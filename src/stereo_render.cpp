@@ -250,7 +250,7 @@ void SetStereoMode(int vrMode) {
     g_mode = vrMode == 2 ? 2 : vrMode == 3 ? 4 : 0;
     g_twice = false;
     g_skip0 = false;
-    LOG("STEREO: %s (menu)", vrMode == 2 ? "native stereo on" : vrMode == 3 ? "frame warp on" : "stereo off");
+    LOG("STEREO: %s (menu)", vrMode == 2 ? "native stereo on" : vrMode == 3 ? "Fast AER on (alternate eyes)" : "stereo off");
 }
 int ViewCount() { return g_viewCount.load(std::memory_order_relaxed); }
 
@@ -326,7 +326,7 @@ void Install() {
     if ((vr::g_config.vrMode == 2 || vr::g_config.vrMode == 3) && vr::g_config.vrOutput) {
         if (g_frameFn && g_timeFn) {
             g_mode = vr::g_config.vrMode == 3 ? 4 : 2;
-            LOG(vr::g_config.vrMode == 3 ? "STEREO: VRMode Warp: one eye per game tick, alternating; the other eye is rebuilt"
+            LOG(vr::g_config.vrMode == 3 ? "STEREO: VRMode Fast AER: one eye per game tick, alternating; the other eye is rebuilt"
                                          : "STEREO: VRMode Native: each game tick renders two frames (left eye, then right eye)");
         } else {
             LOG("STEREO: VRMode Native needs the frame hooks; running Mono");

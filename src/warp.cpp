@@ -321,6 +321,289 @@ void Descriptors(int table, ID3D12Resource* srcColor, ID3D12Resource* histColor,
     g_dev->CreateUnorderedAccessView(g_stats, nullptr, &bu, h);
 }
 
+// ---- Fast AER (recon.inc): AER-infill for the rebuilt eye ----
+#include "recon.inc"
+struct ReconConstants {
+    float dRight[4], dUp[4], dBack[4], dPos[4];
+    float sRight[4], sUp[4], sBack[4], sPos[4];
+    float hRight[4], hUp[4], hBack[4], hPos[4];
+    float dTan[4], sTan[4], hTan[4];
+    float keySz[4], outSz[4], nz[4], opt[4], trw[4], misc[4];
+};
+static_assert(sizeof(ReconConstants) == 21 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
+ID3D12RootSignature* g_rcRoot = nullptr;
+enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcTres, kRcPasses };
+ID3D12PipelineState* g_rcPso[kRcPasses] = {};
+ID3D12DescriptorHeap* g_rcHeap = nullptr;
+constexpr UINT kRcSrv = 9, kRcUav = 7, kRcTable = kRcSrv + kRcUav;
+bool g_rcFailed = false;
+ID3D12Resource *g_rcLfRaw = nullptr, *g_rcLf = nullptr, *g_rcRec = nullptr, *g_rcZ = nullptr, *g_rcRb = nullptr;
+UINT64 g_rcOutW = 0;
+UINT g_rcOutH = 0, g_rcLw = 0, g_rcLh = 0;
+int g_rcRbState = 0;  // 1 copy recorded, 2 submitted
+UINT64 g_rcRbFence = 0;
+int g_rcRbEye = 0;
+long g_rcRuns = 0;
+std::atomic<int> g_rcDebug{-1};  // dev "aerdebug": -1 config
+
+bool ReconOn() { return vr::g_config.fastAer; }
+
+void PutEye4(float* r, float* u, float* b, float* p, const Eye& e) {
+    Rb(r, e.right);
+    Rb(u, e.up);
+    Rb(b, e.back);
+    Rb(p, e.pos);
+}
+
+bool ReconPipelines() {
+    if (g_rcRoot) return true;
+    if (g_rcFailed || !g_dev) return false;
+    g_rcFailed = true;
+    using Compile_t = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT,
+                                       UINT, ID3DBlob**, ID3DBlob**);
+    HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
+    auto compile = m ? reinterpret_cast<Compile_t>(GetProcAddress(m, "D3DCompile")) : nullptr;
+    if (!compile) {
+        LOG("Fast AER: d3dcompiler_47.dll not found");
+        return false;
+    }
+    D3D12_DESCRIPTOR_RANGE ranges[2]{};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kRcSrv, 0, 0, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kRcUav, 0, 0, kRcSrv};
+    D3D12_ROOT_PARAMETER params[2]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable = {2, ranges};
+    D3D12_STATIC_SAMPLER_DESC ss{};
+    ss.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    ss.AddressU = ss.AddressV = ss.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    ss.MaxLOD = D3D12_FLOAT32_MAX;
+    D3D12_ROOT_SIGNATURE_DESC rsd{2, params, 1, &ss, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    ID3DBlob *blob = nullptr, *err = nullptr;
+    ID3D12RootSignature* root = nullptr;
+    if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err)) ||
+        FAILED(g_dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)))) {
+        LOG("Fast AER: root signature failed%s%s", err ? ": " : "", err ? (const char*)err->GetBufferPointer() : "");
+        return false;
+    }
+    const char* entries[kRcPasses] = {"kclear", "forward", "lfmatch", "lfblur", "resolve", "tres"};
+    for (int i = 0; i < kRcPasses; ++i) {
+        ID3DBlob *cs = nullptr, *e = nullptr;
+        if (FAILED(compile(kReconHlsl, sizeof(kReconHlsl) - 1, "ff16vr_recon", nullptr, nullptr, entries[i], "cs_5_0",
+                           D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &cs, &e))) {
+            LOG("Fast AER: shader %s failed: %s", entries[i], e ? (const char*)e->GetBufferPointer() : "?");
+            return false;
+        }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+        pd.pRootSignature = root;
+        pd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+        if (FAILED(g_dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g_rcPso[i])))) {
+            LOG("Fast AER: pipeline %s failed", entries[i]);
+            return false;
+        }
+        cs->Release();
+    }
+    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2 * kRcTable, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    if (FAILED(g_dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_rcHeap)))) return false;
+    D3D12_HEAP_PROPERTIES rb{D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC bd{};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bd.Width = 256;
+    bd.Height = 1;
+    bd.DepthOrArraySize = 1;
+    bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(g_dev->CreateCommittedResource(&rb, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_rcRb))))
+        g_rcRb = nullptr;  // statistics only
+    g_rcRoot = root;
+    g_rcFailed = false;
+    LOG("Fast AER: pipelines ready (AER-infill, from GOTGVR's Stereo Recon by BerZerker96)");
+    return true;
+}
+
+// Output-size textures (the rebuilt eye's colour before smoothing, its depth) and the 1/16 low-frequency maps.
+bool ReconTextures(UINT64 w, UINT h) {
+    if (g_rcRec && g_rcOutW == w && g_rcOutH == h) return true;
+    const auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const auto kUav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    g_rcLw = (UINT)((w + 15) / 16);
+    g_rcLh = (h + 15) / 16;
+    g_rcRec = Tex(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, kUav, kRead, L"ff16vr aer rebuilt");
+    g_rcZ = Tex(w, h, DXGI_FORMAT_R32_FLOAT, kUav, kRead, L"ff16vr aer depth");
+    g_rcLfRaw = Tex(g_rcLw, g_rcLh, DXGI_FORMAT_R16G16B16A16_FLOAT, kUav, kRead, L"ff16vr aer lf raw");
+    g_rcLf = Tex(g_rcLw, g_rcLh, DXGI_FORMAT_R16G16B16A16_FLOAT, kUav, kRead, L"ff16vr aer lf");
+    const bool ok = g_rcRec && g_rcZ && g_rcLfRaw && g_rcLf;
+    LOG("Fast AER: eye images %llu x %u, low-frequency map %u x %u%s", (unsigned long long)w, h, g_rcLw, g_rcLh, ok ? "" : " FAILED");
+    if (!ok) {
+        g_rcRec = nullptr;
+        return false;
+    }
+    g_rcOutW = w;
+    g_rcOutH = h;
+    return true;
+}
+
+void ReconDescriptors(int table, ID3D12Resource* srcColor, ID3D12Resource* histColor, ID3D12Resource* histDepth, int source) {
+    D3D12_CPU_DESCRIPTOR_HANDLE h = g_rcHeap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += (SIZE_T)table * kRcTable * g_inc;
+    auto srv = [&](ID3D12Resource* r, DXGI_FORMAT f) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Texture2D.MipLevels = 1;
+        sd.Format = f;
+        g_dev->CreateShaderResourceView(r, &sd, h);
+        h.ptr += g_inc;
+    };
+    auto uav = [&](ID3D12Resource* r, DXGI_FORMAT f) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+        ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        ud.Format = f;
+        g_dev->CreateUnorderedAccessView(r, nullptr, &ud, h);
+        h.ptr += g_inc;
+    };
+    const auto kF4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    srv(srcColor, g_colorFmt);
+    srv(histColor, g_colorFmt);
+    srv(g_depth[source][Cur(source)], DXGI_FORMAT_R32_FLOAT);
+    srv(histDepth, DXGI_FORMAT_R32_FLOAT);
+    srv(g_map, DXGI_FORMAT_R32_UINT);
+    srv(g_rcLfRaw, kF4);
+    srv(g_rcLf, kF4);
+    srv(g_rcRec, kF4);
+    srv(g_rcZ, DXGI_FORMAT_R32_FLOAT);
+    uav(g_map, DXGI_FORMAT_R32_UINT);
+    uav(g_rcLfRaw, kF4);
+    uav(g_rcLf, kF4);
+    uav(g_rcRec, kF4);
+    uav(g_rcZ, DXGI_FORMAT_R32_FLOAT);
+    uav(g_out, kF4);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC bu{};
+    bu.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    bu.Format = DXGI_FORMAT_R32_TYPELESS;
+    bu.Buffer.NumElements = 32 * 3;
+    bu.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+    g_dev->CreateUnorderedAccessView(g_stats, nullptr, &bu, h);
+}
+
+// The statistics of an earlier rebuild, when its copy is done (every ~3 s).
+void ReconStats() {
+    if (g_rcRbState != 2 || !g_rcRb || g_fence->GetCompletedValue() < g_rcRbFence) return;
+    g_rcRbState = 0;
+    uint32_t* p = nullptr;
+    D3D12_RANGE rr{0, 16};
+    if (FAILED(g_rcRb->Map(0, &rr, reinterpret_cast<void**>(&p))) || !p) return;
+    uint32_t n[4];
+    memcpy(n, p, sizeof(n));
+    D3D12_RANGE none{0, 0};
+    g_rcRb->Unmap(0, &none);
+    if (!n[0]) return;
+    const double all = (double)n[0];
+    LOG("Fast AER: eye %d rebuilt: gaps %.2f %% (own last frame %.2f %%, from the picture %.2f %%, nothing %.2f %%)", g_rcRbEye,
+        100.0 * (n[1] + n[2] + n[3]) / all, 100.0 * n[2] / all, 100.0 * n[1] / all, 100.0 * n[3] / all);
+}
+
+void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& src, const Eye& dst, bool own,
+                 ID3D12Resource* srcColor, ID3D12Resource* histColor) {
+    ReconStats();
+    const Eye& held = own ? g_held[dest] : src;
+    ID3D12Resource* histTex = own ? histColor : srcColor;
+    ID3D12Resource* histDepth = own ? g_heldDepth[dest] : g_depth[source][Cur(source)];
+    const bool stats = g_rcRb && g_rcRbState == 0 && (g_rcRuns % 180) == 1;
+    ReconConstants c{};
+    PutEye4(c.dRight, c.dUp, c.dBack, c.dPos, dst);
+    PutEye4(c.sRight, c.sUp, c.sBack, c.sPos, src);
+    PutEye4(c.hRight, c.hUp, c.hBack, c.hPos, held);
+    memcpy(c.dTan, dst.tan, 16);
+    memcpy(c.sTan, src.tan, 16);
+    memcpy(c.hTan, held.tan, 16);
+    c.keySz[0] = (float)g_w, c.keySz[1] = (float)g_h, c.keySz[2] = 1.f / g_w, c.keySz[3] = 1.f / g_h;
+    c.outSz[0] = (float)g_rcOutW, c.outSz[1] = (float)g_rcOutH, c.outSz[2] = 1.f / g_rcOutW, c.outSz[3] = 1.f / g_rcOutH;
+    const auto& cfg = vr::g_config;
+    const float ws = cfg.worldScale > 0 ? cfg.worldScale : 1.f;
+    c.nz[0] = src.nearZ;
+    c.nz[1] = held.nearZ;
+    c.nz[2] = cfg.aerNearLimit * ws;
+    c.nz[3] = 160.f;
+    const int dbg = g_rcDebug.load();
+    c.opt[0] = own ? 1.f : 0.f;
+    c.opt[1] = cfg.aerLfMatch && own ? 1.f : 0.f;
+    c.opt[2] = (dbg < 0 ? cfg.aerDebug : dbg > 0) ? 1.f : 0.f;
+    c.opt[3] = ws;
+    c.trw[0] = cfg.aerSmoothing;
+    c.trw[1] = 1.5f;
+    c.trw[2] = 3.f;
+    c.trw[3] = cfg.aerSmoothing > 0.01f && own ? 1.f : 0.f;
+    c.misc[0] = 0.3f;
+    c.misc[1] = stats ? 1.f : 0.f;
+    c.misc[2] = (float)g_rcLw;
+    c.misc[3] = (float)g_rcLh;
+    ReconDescriptors(source, srcColor, histTex, histDepth, source);
+
+    const auto kPs = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kNps = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+               kAll = kPs | kNps, kUavS = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    Barrier(l, srcColor, kPs, kAll);
+    if (histTex != srcColor) Barrier(l, histTex, kPs, kAll);
+    ID3D12DescriptorHeap* heaps[] = {g_rcHeap};
+    l->SetDescriptorHeaps(1, heaps);
+    l->SetComputeRootSignature(g_rcRoot);
+    const UINT slot = g_cbNext++ % kCbSlots;
+    memcpy(g_cbMapped + (size_t)slot * kCbSlot, &c, sizeof(c));
+    l->SetComputeRootConstantBufferView(0, g_cb->GetGPUVirtualAddress() + (UINT64)slot * kCbSlot);
+    D3D12_GPU_DESCRIPTOR_HANDLE table = g_rcHeap->GetGPUDescriptorHandleForHeapStart();
+    table.ptr += (UINT64)source * kRcTable * g_inc;
+    l->SetComputeRootDescriptorTable(1, table);
+    auto uavBarrier = [&](ID3D12Resource* r) {
+        D3D12_RESOURCE_BARRIER u{};
+        u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        u.UAV.pResource = r;
+        l->ResourceBarrier(1, &u);
+    };
+    // key map (rests in UNORDERED_ACCESS: the warp shader's map)
+    l->SetPipelineState(g_rcPso[kRcClear]);
+    l->Dispatch((g_w + 15) / 16, (g_h + 15) / 16, 1);
+    uavBarrier(g_map);
+    uavBarrier(g_stats);
+    l->SetPipelineState(g_rcPso[kRcForward]);
+    l->Dispatch((g_w + 15) / 16, (g_h + 7) / 8, 1);
+    Barrier(l, g_map, kUavS, kNps);
+    if (c.opt[1] > 0.5f) {
+        Barrier(l, g_rcLfRaw, kNps, kUavS);
+        l->SetPipelineState(g_rcPso[kRcLfMatch]);
+        l->Dispatch((g_rcLw + 7) / 8, (g_rcLh + 7) / 8, 1);
+        Barrier(l, g_rcLfRaw, kUavS, kNps);
+        Barrier(l, g_rcLf, kNps, kUavS);
+        l->SetPipelineState(g_rcPso[kRcLfBlur]);
+        l->Dispatch((g_rcLw + 7) / 8, (g_rcLh + 7) / 8, 1);
+        Barrier(l, g_rcLf, kUavS, kNps);
+    }
+    Barrier(l, g_rcRec, kNps, kUavS);
+    Barrier(l, g_rcZ, kNps, kUavS);
+    l->SetPipelineState(g_rcPso[kRcResolve]);
+    l->Dispatch((UINT)((g_rcOutW + 15) / 16), (g_rcOutH + 7) / 8, 1);
+    Barrier(l, g_rcRec, kUavS, kNps);
+    Barrier(l, g_rcZ, kUavS, kNps);
+    Barrier(l, g_map, kNps, kUavS);
+    Barrier(l, g_out, kPs, kUavS);
+    l->SetPipelineState(g_rcPso[kRcTres]);
+    l->Dispatch((UINT)((g_rcOutW + 7) / 8), (g_rcOutH + 7) / 8, 1);
+    Barrier(l, g_out, kUavS, kPs);
+    Barrier(l, srcColor, kAll, kPs);
+    if (histTex != srcColor) Barrier(l, histTex, kAll, kPs);
+    if (stats) {
+        Barrier(l, g_stats, kUavS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        l->CopyBufferRegion(g_rcRb, 0, g_stats, 0, 16);
+        Barrier(l, g_stats, D3D12_RESOURCE_STATE_COPY_SOURCE, kUavS);
+        g_rcRbState = 1;
+        g_rcRbEye = dest;
+    }
+    if (++g_rcRuns == 1)
+        LOG("Fast AER: first rebuild (eye %d from eye %d, %s; key %u x %u, out %llu x %u, near %.3f, limit %.3f, tan %.3f %.3f)", dest,
+            source, own ? "own last frame available" : "drawn eye only", g_w, g_h, (unsigned long long)g_rcOutW, g_rcOutH, src.nearZ,
+            c.nz[2], src.tan[1], src.tan[2]);
+}
+
 // Lab dump (trigger "dump 1"): the drawn eye's depth and motion vectors and its camera constants, written to the game
 // folder (ff16vr_dump_*) for offline checks of the motion vector convention.
 std::atomic<int> g_dumpReq{0};  // 1 + eye to dump (0 none)
@@ -567,6 +850,8 @@ ID3D12Resource* Rebuild(int source, ID3D12Resource* srcColor, ID3D12Resource* hi
         LOG("Frame warp: rebuilt eye image %llu x %u", (unsigned long long)cd.Width, cd.Height);
     }
     g_colorFmt = colorFmt;
+    // Fast AER: the AER-infill passes (recon.inc) instead of the warp shader; the warp shader if they cannot run
+    const bool recon = ReconOn() && !useRealDest && ReconPipelines() && ReconTextures(cd.Width, cd.Height);
 
     const int f = g_frame;
     g_frame = (g_frame + 1) % 3;
@@ -578,6 +863,22 @@ ID3D12Resource* Rebuild(int source, ID3D12Resource* srcColor, ID3D12Resource* hi
     g_list->Reset(g_alloc[f], nullptr);
     ID3D12GraphicsCommandList* l = g_list;
     const auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    if (recon) {
+        const bool ownR = haveHist && histColor && g_held[dest].valid && g_heldValid[dest];
+        RecordRecon(l, source, dest, src, dst, ownR, srcColor, histColor);
+        l->Close();
+        ID3D12CommandList* rl[] = {l};
+        g_queue->ExecuteCommandLists(1, rl);
+        g_queue->Signal(g_fence, ++g_fenceValue);
+        g_allocFence[f] = g_fenceValue;
+        if (g_rcRbState == 1) {
+            g_rcRbFence = g_fenceValue;
+            g_rcRbState = 2;
+        }
+        const long n = ++g_rebuilds;
+        if (n % 5000 == 0) LOG("Fast AER: %ld rebuilds", n);
+        return g_out;
+    }
 
     RebuildConstants c{};
     PutEye(c.dRight, c.dUp, c.dBack, c.dPos, c.dTan, dst);
@@ -873,6 +1174,18 @@ void Poll() {
             LOG("Frame warp: view %d", v);
         } else if (!strcmp(cmd, "motion")) {
             SetMotion(v != 0);
+        } else if (!strcmp(cmd, "aerdebug")) {
+            g_rcDebug = v;
+            LOG("Fast AER: debug tint %d", v);
+        } else if (!strcmp(cmd, "aer")) {
+            vr::g_config.fastAer = v != 0;
+            LOG("Fast AER: %s", v ? "AER-infill" : "warp shader");
+        } else if (!strcmp(cmd, "aersmooth")) {
+            vr::g_config.aerSmoothing = 0.01f * (float)v;
+            LOG("Fast AER: smoothing %.2f", vr::g_config.aerSmoothing);
+        } else if (!strcmp(cmd, "aerlf")) {
+            vr::g_config.aerLfMatch = v != 0;
+            LOG("Fast AER: low-frequency match %d", v);
         } else if (!strcmp(cmd, "mode") && v >= 0 && v <= 3) {
             vr::g_config.vrMode = v;
             stereo_render::SetStereoMode(v);
@@ -882,7 +1195,7 @@ void Poll() {
 
 const char* Status() {
     static char buf[96];
-    snprintf(buf, sizeof(buf), "warp %ld rebuilds, %ld captures", g_rebuilds.load(), g_captures.load());
+    snprintf(buf, sizeof(buf), "%s %ld rebuilds, %ld captures", vr::g_config.fastAer ? "aer" : "warp", g_rebuilds.load(), g_captures.load());
     return buf;
 }
 

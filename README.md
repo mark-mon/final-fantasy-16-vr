@@ -10,6 +10,10 @@ rendering a game twice per frame.
 
 - **Native stereo:** in gameplay each eye is rendered from its own position, with head tracking (rotation and
   position).
+- **Fast AER (alternate-eye rendering):** stereo at about Mono's cost. One eye is rendered per frame, alternating; the
+  other eye is rebuilt from it with depth (AER-infill, from GOTGVR's Stereo Recon by
+  [BerZerker96](https://github.com/BerZerker96)). Gaps behind objects are filled from that eye's own last real frame.
+  Pick it as the VR mode in the menu; Native is unchanged.
 - **Flat screen for everything else:** menus, loading screens and cutscenes without a gameplay camera are shown on a
   large virtual screen. The opening cinematic of a new game also plays on the screen.
 - **HUD on its own panel**, fixed in the room or following your head, in place of being painted into the 3D view.
@@ -157,6 +161,13 @@ Source layout:
 - [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK) headers and loader — Apache 2.0.
 - [RenderDoc](https://renderdoc.org) in-app API header — MIT license.
 - [MinHook](https://github.com/TsudaKageyu/minhook) — BSD 2-clause (`third_party/minhook/LICENSE.txt`).
+- Fast AER (`src/recon.inc`): ported from GOTGVR's Stereo Recon v2 (AER-infill) by
+  [BerZerker96](https://github.com/BerZerker96) — GPL-3.0.
 - Frame-warp shader (development mode only) derived from Rift Apart VR by scubasteve2365 — MIT (`third_party/riftapartvr/LICENSE`).
+
+## License
+
+FF16VR is free software under the GNU General Public License v3.0 (see `LICENSE`). Third-party parts keep their own
+licenses (above).
 
 Final Fantasy XVI is a trademark of Square Enix. This project is not affiliated with or endorsed by Square Enix.

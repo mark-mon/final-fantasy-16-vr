@@ -1,0 +1,385 @@
+// Fast AER (VRMode "Fast AER"): the rebuilt eye of an alternate-eye tick, by AER-infill.
+//
+// Ported from GOTGVR's Stereo Recon v2 (recon.cpp, "AER-infill", 0.7.x) by BerZerker96
+// (https://github.com/BerZerker96), GPL-3.0, itself built on the FF16VR framework. Adapted to FF16VR's cameras (axes +
+// symmetric tangents instead of clip matrices) and its captures (depth = near / view distance, render size). The HUD is
+// a separate layer in FF16VR, so the UI split of the original is not needed. Passes (one list per tick):
+//   kclear   the key map (render size) to "nothing"
+//   forward  every drawn pixel moved into the other eye with its depth (InterlockedMin of distance, adaptive 2 x 2
+//            footprint); edge pixels follow their colour, holes inside a surface (hair, foliage) take the surface's depth,
+//            very close points are pushed out (close-object limit)
+//   lfmatch  per 16 x 16 cell: the low-frequency difference between this eye's own last real frame and the drawn eye
+//   lfblur   its 3 x 3 tent
+//   resolve  every pixel of the other eye (output size): the drawn picture, sharp (Catmull-Rom, clamped), at the place
+//            its key says; gaps (what the drawn eye cannot see) from this eye's own last real frame, found with its own
+//            depth (fixed-point search) and accepted only behind the occluder; what is left from the background side
+//   tres     smoothing toward this eye's last real frame (neighbourhood clip, weight falling with motion)
+// Distances are view depth along the camera axis (game units). Tangents: left, right, up, down.
+static const char kReconHlsl[] = R"(
+cbuffer R : register(b0) {
+    float4 dRight, dUp, dBack, dPos;   // this eye (rebuilt)
+    float4 sRight, sUp, sBack, sPos;   // the drawn eye
+    float4 hRight, hUp, hBack, hPos;   // this eye's last real frame
+    float4 dTan, sTan, hTan;
+    float4 KeySz;   // render size w, h, 1 / w, 1 / h (key map, depths)
+    float4 OutSz;   // output size w, h, 1 / w, 1 / h
+    float4 Nz;      // x drawn eye's near, y history's near, z close-object limit (game units), w gap search reach (key px)
+    float4 Opt;     // x history usable, y low-frequency match on, z debug tint, w game units per metre
+    float4 Trw;     // x smoothing weight, y clip gamma, z motion (px) at which it is gone, w on
+    float4 Misc;    // x footprint, y statistics this frame, z lf map w, w lf map h
+};
+Texture2D<float4> Scene : register(t0);      // the drawn eye (output size)
+Texture2D<float4> History : register(t1);    // this eye's last real frame (output size)
+Texture2D<float> SrcDepth : register(t2);    // the drawn eye's depth (render size)
+Texture2D<float> HistDepth : register(t3);   // this eye's last real depth (render size)
+Texture2D<uint> KeyIn : register(t4);
+Texture2D<float4> LfRawIn : register(t5);
+Texture2D<float4> LfIn : register(t6);
+Texture2D<float4> RecIn : register(t7);
+Texture2D<float> ZIn : register(t8);
+RWTexture2D<uint> Key : register(u0);
+RWTexture2D<float4> LfRaw : register(u1);
+RWTexture2D<float4> LfBlur : register(u2);
+RWTexture2D<float4> Rec : register(u3);
+RWTexture2D<float> ZOut : register(u4);
+RWTexture2D<float4> Out : register(u5);
+RWByteAddressBuffer Counters : register(u6);
+SamplerState Bilinear : register(s0);
+static const uint NONE = 0xFFFFFFFF;
+
+float3 EyeRay(float2 uv, float4 t) { return float3(lerp(t.x, t.y, uv.x), lerp(t.z, t.w, uv.y), -1); }
+float3 ToWorld(float3 p, float4 r, float4 u, float4 b, float4 o) { return o.xyz + r.xyz * p.x + u.xyz * p.y + b.xyz * p.z; }
+float3 ToEye(float3 w, float4 r, float4 u, float4 b, float4 o) { float3 v = w - o.xyz; return float3(dot(v, r.xyz), dot(v, u.xyz), dot(v, b.xyz)); }
+float2 ToUv(float3 e, float4 t) { float2 q = e.xy / -e.z; return float2((q.x - t.x) / (t.y - t.x), (q.y - t.z) / (t.w - t.z)); }
+bool Inside(float2 u) { return u.x >= 0.0 && u.y >= 0.0 && u.x <= 1.0 && u.y <= 1.0; }
+float ZOf(float d, float nearZ) { return d > 1e-9 ? min(nearZ / d, 1e30) : 1e30; }
+// world point of this eye's pixel uv at view depth z
+float3 DestPoint(float2 uv, float z) { return ToWorld(EyeRay(uv, dTan) * z, dRight, dUp, dBack, dPos); }
+// the drawn picture's place of a world point; false behind the drawn eye
+bool DrawnUvW(float3 w, out float2 su) {
+    float3 e = ToEye(w, sRight, sUp, sBack, sPos); su = float2(-1, -1);
+    if (e.z >= -1e-6) return false;
+    su = ToUv(e, sTan); return true;
+}
+bool DrawnUv(float2 uvK, float z, out float2 su) { return DrawnUvW(DestPoint(uvK, z), su) && Inside(su); }
+uint NearAt(int2 q) { return (q.x < 0 || q.y < 0 || q.x >= (int)KeySz.x || q.y >= (int)KeySz.y) ? NONE : KeyIn.Load(int3(q, 0)); }
+
+// ---------------------------------------------------------------- kclear
+[numthreads(16, 16, 1)] void kclear(uint3 t : SV_DispatchThreadID) {
+    if (t.x < (uint)KeySz.x && t.y < (uint)KeySz.y) Key[t.xy] = NONE;
+    if (t.x == 0 && t.y == 0 && Misc.y > 0.5) { Counters.Store4(0, uint4(0, 0, 0, 0)); Counters.Store4(16, uint4(0, 0, 0, 0)); }
+}
+
+// ---------------------------------------------------------------- forward
+float3 PicAt(int2 p) {
+    uint pw, ph; Scene.GetDimensions(pw, ph);
+    int2 q = int2((float2(p) + 0.5) * float2(pw, ph) * KeySz.zw);
+    return Scene.Load(int3(clamp(q, int2(0, 0), int2(pw, ph) - 1), 0)).rgb;
+}
+// a drawn pixel's 1 / view depth (0 = sky)
+float WAt(int2 p) { return max(SrcDepth.Load(int3(p, 0)), 0.0) / max(Nz.x, 1e-9); }
+groupshared float gsWv[200];
+float WL(uint2 lt, int dx, int dy) { return gsWv[((int)lt.y + 1 + dy) * 20 + (int)lt.x + 2 + dx]; }
+void SplatKey(float3 w) {
+    float3 e = ToEye(w, dRight, dUp, dBack, dPos);
+    if (e.z >= -1e-6) return;   // behind this eye
+    float2 px = ToUv(e, dTan) * KeySz.xy;
+    if (any(px < -1.0) || any(px > KeySz.xy + 1.0)) return;
+    uint key = asuint(min(-e.z, 1e30)), was;
+    // the cell that holds the point, plus the one beside it when the point lies within Misc.x of that edge (the forward
+    // map spreads the grid where a surface turns toward this eye: no empty rows / columns)
+    int2 c0 = int2(floor(px));
+    float2 fr = px - floor(px);
+    float F = Misc.x;
+    int dx = fr.x < F ? -1 : fr.x > 1.0 - F ? 1 : 0;
+    int dy = fr.y < F ? -1 : fr.y > 1.0 - F ? 1 : 0;
+    [unroll] for (int j = 0; j < 4; j++) {
+        int ox = (j & 1) ? dx : 0, oy = (j >> 1) ? dy : 0;
+        if (j > 0 && (((j & 1) != 0 && dx == 0) || ((j >> 1) != 0 && dy == 0))) continue;
+        int2 q = c0 + int2(ox, oy);
+        if (q.x >= 0 && q.y >= 0 && q.x < (int)KeySz.x && q.y < (int)KeySz.y) InterlockedMin(Key[q], key, was);
+    }
+}
+void forwardPoint(uint3 t, uint2 lt) {
+    if (t.x >= (uint)KeySz.x || t.y >= (uint)KeySz.y) return;
+    float2 uv = (t.xy + 0.5) * KeySz.zw;
+    float wc = WL(lt, 0, 0);
+    float z = wc > 1e-30 ? 1.0 / wc : 1e30;
+    {
+        float4 ww = wc;
+        [unroll] for (int i = 0; i < 4; i++) {
+            int2 n = int2(t.xy) + int2(i < 2 ? i - 2 : i - 1, 0);
+            if (n.x >= 0 && n.x < (int)KeySz.x) ww[i] = WL(lt, i < 2 ? i - 2 : i - 1, 0);
+        }
+        float wmax = max(wc, max(max(ww.x, ww.y), max(ww.z, ww.w))), wmin = min(wc, min(min(ww.x, ww.y), min(ww.z, ww.w)));
+        // holes inside a surface (hair, beards, foliage: dithered depth, smoothed colour): a far pixel with the same
+        // nearer surface on both sides belongs to that surface
+        bool hole = false;
+        {
+            float nl = max(ww.x, ww.y), nr = max(ww.z, ww.w);
+            float wu = t.y > 0 ? WL(lt, 0, -1) : wc, wd = t.y + 1 < (uint)KeySz.y ? WL(lt, 0, 1) : wc;
+            bool hx = min(nl, nr) > wc * 1.08 && abs(nl - nr) <= 0.05 * max(nl, nr);
+            bool hy = min(wu, wd) > wc * 1.08 && abs(wu - wd) <= 0.05 * max(wu, wd);
+            if (hx || hy) {
+                float wn = hx ? (nl >= nr ? (ww.x >= ww.y ? ww.x : ww.y) : (ww.w >= ww.z ? ww.w : ww.z)) : (wu >= wd ? wu : wd);
+                z = wn > 1e-30 ? 1.0 / wn : z; hole = true;
+            }
+        }
+        // edge pixels follow their colour: at a depth step within 2 columns, a far-side pixel whose colour is closer to
+        // the near side's moves with the near surface (no thin copy of the object's outline left beside the gap)
+        if (!hole && wmax > wmin * 1.08 && wmax > wc * 1.08 && wmax > 1e-20) {
+            float3 cc = PicAt(int2(t.xy)), nm = 0, fm = 0; float nn = 0, nf = 0;
+            if (wc <= wmin * 1.03) { fm += cc; nf += 1; }
+            [unroll] for (int j = 0; j < 4; j++) {
+                int2 n = int2(t.xy) + int2(j < 2 ? j - 2 : j - 1, 0);
+                if (n.x < 0 || n.x >= (int)KeySz.x) continue;
+                float3 cn = PicAt(n);
+                if (ww[j] >= wmax / 1.03) { nm += cn; nn += 1; }
+                if (ww[j] <= wmin * 1.03) { fm += cn; nf += 1; }
+            }
+            if (nn > 0 && nf > 0) {
+                nm /= nn; fm /= nf;
+                float3 an = abs(cc - nm), af = abs(cc - fm);
+                if (an.x + an.y + an.z < af.x + af.y + af.z) z = 1.0 / wmax;
+            }
+        }
+    }
+    float3 pe = EyeRay(uv, sTan) * z;
+    // close-object limit: a point closer than Nz.z is moved out along its own ray, 1 / d growing as
+    // (1 + ln(L / d)) / L below the limit (same value and slope at L): very close walls and characters no longer open
+    // gaps far wider than the fill can handle
+    if (Nz.z > 0.0 && z < 1e29) {
+        float d = length(pe);
+        if (d < Nz.z && d > 1e-6) pe *= (Nz.z / (1.0 + log(Nz.z / d))) / d;
+    }
+    SplatKey(ToWorld(pe, sRight, sUp, sBack, sPos));
+}
+[numthreads(16, 8, 1)] void forward(uint3 t : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 lt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
+    for (uint i = gi; i < 200u; i += 128u) {   // the group's 1 / depth and its 2-column / 1-row border
+        int2 q = int2(gid.xy) * int2(16, 8) + int2(i % 20u, i / 20u) - int2(2, 1);
+        gsWv[i] = WAt(clamp(q, int2(0, 0), int2(KeySz.xy) - 1));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    forwardPoint(t, lt.xy);
+}
+
+// ---------------------------------------------------------------- sharp resampling
+// Catmull-Rom from 5 bilinear taps, clamped to the 2 x 2 texels around (no ringing)
+float4 SharpOf(Texture2D<float4> tex, float2 uv) {
+    uint sw, sh; tex.GetDimensions(sw, sh); float2 ts = float2(sw, sh);
+    float2 sp = uv * ts, tp = floor(sp - 0.5) + 0.5, f = sp - tp;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2, o12 = w2 / max(w12, 1e-6);
+    float2 t0 = (tp - 1.0) / ts, t3 = (tp + 2.0) / ts, t12 = (tp + o12) / ts;
+    float wc = w12.x * w12.y, wl = w0.x * w12.y, wr = w3.x * w12.y, wt = w12.x * w0.y, wb = w12.x * w3.y;
+    float4 r = (tex.SampleLevel(Bilinear, t12, 0) * wc + tex.SampleLevel(Bilinear, float2(t0.x, t12.y), 0) * wl +
+                tex.SampleLevel(Bilinear, float2(t3.x, t12.y), 0) * wr + tex.SampleLevel(Bilinear, float2(t12.x, t0.y), 0) * wt +
+                tex.SampleLevel(Bilinear, float2(t12.x, t3.y), 0) * wb) / (wc + wl + wr + wt + wb);
+    int2 q = clamp(int2(tp - 0.5), int2(0, 0), int2(sw, sh) - 2);
+    float4 a = tex.Load(int3(q, 0)), b = tex.Load(int3(q + int2(1, 0), 0)), c = tex.Load(int3(q + int2(0, 1), 0)), d = tex.Load(int3(q + int2(1, 1), 0));
+    return clamp(r, min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
+}
+)"  // MSVC caps one string literal at 16 KB: the shader continues in the next literal.
+R"(
+// ---------------------------------------------------------------- this eye's own last real frame
+// The history pixel that lands on this eye's pixel uv: start where the point at depth z was, then move the guess by the
+// miss (4 steps), each time placing the history pixel with its OWN depth. hw = its view depth in this eye.
+bool HistFind(float2 uv, float z, out float2 hu, out float hw) {
+    hu = float2(-1, -1); hw = 0;
+    float3 eh = ToEye(DestPoint(uv, z), hRight, hUp, hBack, hPos);
+    if (eh.z >= -1e-6) return false;
+    hu = ToUv(eh, hTan);
+    float2 scale = float2((dTan.y - dTan.x) / (hTan.y - hTan.x), (dTan.w - dTan.z) / (hTan.w - hTan.z));
+    bool ok = false;
+    [unroll] for (int it = 0; it < 4; it++) {
+        if (!ok && Inside(hu)) {
+            float hz = ZOf(HistDepth.Load(int3(min(int2(hu * KeySz.xy), int2(KeySz.xy) - 1), 0)), Nz.y);
+            float3 ed = ToEye(ToWorld(EyeRay(hu, hTan) * hz, hRight, hUp, hBack, hPos), dRight, dUp, dBack, dPos);
+            if (ed.z < -1e-6) {
+                float2 miss = uv - ToUv(ed, dTan);
+                if (length(miss * OutSz.xy) < 0.75) { ok = true; hw = -ed.z; }
+                else hu += miss * scale;
+            }
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------- lfmatch / lfblur
+// Per 16 x 16 cell: the difference between this eye's own last real frame (same surface, placed with its depth) and the
+// drawn eye's pixel, clamped (a moved object or a light change is not taken), averaged. The resolve adds it to the pixels
+// taken from the drawn eye: the drawn eye's screen-anchored look (vignette, exposure, screen-space shading) does not
+// strobe as the eyes swap drawn / rebuilt.
+[numthreads(8, 8, 1)] void lfmatch(uint3 t : SV_DispatchThreadID) {
+    if (t.x >= (uint)Misc.z || t.y >= (uint)Misc.w) return;
+    float3 acc = 0; float n = 0;
+    [loop] for (int s = 0; s < 4; s++) {
+        float2 uv = (float2(t.xy * 16u) + float2((s & 1) * 8 + 4, (s >> 1) * 8 + 4)) * OutSz.zw;
+        if (any(uv >= 1.0)) continue;
+        uint key = NearAt(min(int2(uv * KeySz.xy), int2(KeySz.xy) - 1));
+        if (key == NONE) continue;
+        float dist = asfloat(key);
+        if (dist >= 1e29) continue;
+        float2 su; if (!DrawnUv(uv, dist, su)) continue;
+        float2 hu; float hw;
+        if (!HistFind(uv, dist, hu, hw) || abs(hw - dist) > 0.02 * dist) continue;   // the same surface in both
+        float3 d = History.SampleLevel(Bilinear, hu, 0).rgb - Scene.SampleLevel(Bilinear, su, 0).rgb;
+        // close up the eyes see a surface from directions far apart (highlights, sheen): a larger clamp there
+        float dm = dist / max(Opt.w, 1e-6);
+        float lim = lerp(0.12, 0.6, saturate((1.5 - dm) / 1.2));
+        acc += clamp(d, -lim, lim); n += 1.0;
+    }
+    LfRaw[t.xy] = float4(n > 0.0 ? acc / n : 0.0, n / 4.0);
+}
+[numthreads(8, 8, 1)] void lfblur(uint3 t : SV_DispatchThreadID) {
+    uint lw = (uint)Misc.z, lh = (uint)Misc.w;
+    if (t.x >= lw || t.y >= lh) return;
+    float4 acc = 0;
+    [unroll] for (int j = -1; j <= 1; j++) [unroll] for (int i = -1; i <= 1; i++) {
+        float w = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0);
+        int2 q = clamp(int2(t.xy) + int2(i, j), int2(0, 0), int2(lw, lh) - 1);
+        float4 v = LfRawIn.Load(int3(q, 0));
+        acc += float4(v.rgb * v.a, v.a) * w;
+    }
+    LfBlur[t.xy] = acc;
+}
+float3 LfAt(float2 uv) {
+    float4 acc = LfIn.SampleLevel(Bilinear, uv * (OutSz.xy / 16.0) / Misc.zw, 0);
+    return acc.a > 1e-3 ? acc.rgb / acc.a * saturate(acc.a / 4.0) : 0.0;
+}
+
+// ---------------------------------------------------------------- resolve
+groupshared uint gsCount[4];
+[numthreads(16, 8, 1)] void resolve(uint3 t : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    if (gi < 4) gsCount[gi] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (t.x < (uint)OutSz.x && t.y < (uint)OutSz.y) {
+        int kind = 0;   // 0 seen by the drawn eye, 1 gap filled from the picture, 2 gap from this eye's own last frame, 3 nothing
+        float2 uv = (t.xy + 0.5) * OutSz.zw;
+        int2 kp = min(int2(uv * KeySz.xy), int2(KeySz.xy) - 1);
+        uint key = NearAt(kp);
+        bool gap = false;
+        int bgDir = 0, bgDist = 0;
+        float gapFg = 0.0;   // the occluder's depth at a two-sided gap (this eye's history must lie behind it)
+        if (key == NONE) {
+            uint kl = NONE, kr = NONE; int reach = (int)Nz.w, stride = max(1, reach / 24), i = 1, firstL = 0, firstR = 0;
+            [loop] for (; i <= reach && (kl == NONE || kr == NONE); i += (i < 4 ? 1 : stride)) {
+                if (kl == NONE) { kl = NearAt(kp - int2(i, 0)); firstL = i; }
+                if (kr == NONE) { kr = NearAt(kp + int2(i, 0)); firstR = i; }
+            }
+            if (kl != NONE && kr != NONE) {
+                float dl = asfloat(kl), dr = asfloat(kr);
+                // close on both sides at nearly the same depth: a crack in one surface, not something hidden
+                bool crack = firstL + firstR <= 6 && abs(dl - dr) <= 0.03 * min(dl, dr);
+                key = crack ? min(kl, kr) : max(kl, kr);   // hidden: the deeper side is the background
+                gap = !crack;
+                if (gap) { bgDir = kl >= kr ? -1 : 1; bgDist = kl >= kr ? firstL : firstR; gapFg = min(dl, dr); }
+            }
+            else if (kl != NONE || kr != NONE) { key = kl != NONE ? kl : kr; gap = true; bgDir = kl != NONE ? -1 : 1; bgDist = kl != NONE ? firstL : firstR; }
+            else { key = asuint(1e30); gap = true; kind = 3; }
+        }
+        float dist = asfloat(key);
+        float zOut = dist;
+        float2 su; bool front = DrawnUvW(DestPoint(uv, dist), su);
+        bool seen = front && Inside(su);
+        float4 col = gap ? Scene.SampleLevel(Bilinear, saturate(su), 0) : SharpOf(Scene, saturate(su));
+        if (gap && bgDir != 0 && kind != 3) {   // the background beside the gap, softened (the fallback when no real pixels)
+            float step = max(1.5, (float)bgDist * 0.35); float4 acc = 0; float wsum = 0;
+            [unroll] for (int j = 0; j < 6; j++) {
+                float2 uvT = (float2(kp) + 0.5 + float2(bgDir * ((float)(bgDist + 1) + j * step), 0)) * KeySz.zw;
+                uint kT = NearAt(int2(uvT * KeySz.xy));
+                if (kT == NONE || (j > 0 && asfloat(kT) < dist * 0.85)) continue;
+                float2 s2; if (!DrawnUv(uvT, asfloat(kT), s2)) continue;
+                float w = exp(-0.45 * j); acc += w * Scene.SampleLevel(Bilinear, s2, 0); wsum += w;
+            }
+            if (wsum > 0) col = acc / wsum;
+            kind = 1;
+        }
+        if (gap || !seen) {
+            if (kind == 0) kind = 1;
+            // this eye's own last real frame shows what is hidden from the drawn eye now - real pixels at full detail.
+            // Used where it lands on this pixel and, in a gap, lies behind the occluder (a moved object is not copied);
+            // past the drawn view (the outer strip) at any depth.
+            float2 hu; float hw;
+            if (Opt.x > 0.5 && HistFind(uv, dist, hu, hw) &&
+                (!gap || !seen || (gapFg > 0.0 ? hw >= gapFg * 1.02 : hw >= dist * 0.85))) {
+                col = float4(SharpOf(History, hu).rgb, 1.0); kind = 2; zOut = hw;
+            }
+        }
+        if (Opt.y > 0.5 && kind == 0 && seen && !gap) col.rgb = max(col.rgb + LfAt(uv), 0.0);
+        if (Opt.z > 0.5) {   // debug: orange filled from the picture, blue this eye's own last frame, red nothing
+            float3 tint = kind == 1 ? float3(1, 0.45, 0) : kind == 2 ? float3(0.1, 0.4, 1) : kind == 3 ? float3(1, 0, 0) : col.rgb;
+            col.rgb = lerp(col.rgb, tint, 0.6);
+        }
+        col.a = 1.0;
+        Rec[t.xy] = col;
+        ZOut[t.xy] = zOut;
+        if (Misc.y > 0.5) {
+            uint o;
+            InterlockedAdd(gsCount[0], 1u, o);
+            if (kind == 1) InterlockedAdd(gsCount[1], 1u, o);
+            if (kind == 2) InterlockedAdd(gsCount[2], 1u, o);
+            if (kind == 3) InterlockedAdd(gsCount[3], 1u, o);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (Misc.y > 0.5 && gi < 4 && gsCount[gi]) { uint o; Counters.InterlockedAdd(gi * 4, gsCount[gi], o); }
+}
+
+// ---------------------------------------------------------------- tres
+// The rebuilt eye blended toward this eye's own last real frame (reprojected with its depth; same surface only), the
+// history clipped into this pixel's 3 x 3 neighbourhood (YCoCg box, Trw.y sigmas): the rebuilt frame and the real frames
+// either side of it agree where nothing moves; the weight falls to 0 at Trw.z pixels of motion (no blur in motion).
+float3 ToYcc(float3 c) { return float3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
+float3 FromYcc(float3 y) { return float3(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z); }
+float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t - 2.5) * t * t + 1.0, ((-1.5 * t + 2.0) * t + 0.5) * t, (0.5 * t - 0.5) * t * t); }
+[numthreads(8, 8, 1)] void tres(uint3 t : SV_DispatchThreadID) {
+    int2 p = int2(t.xy), sz = int2(OutSz.xy);
+    if (p.x >= sz.x || p.y >= sz.y) return;
+    float4 c = RecIn.Load(int3(p, 0));
+    float3 o = c.rgb;
+    if (Trw.w > 0.5 && Opt.x > 0.5) {
+        float zc = ZIn.Load(int3(p, 0));
+        float2 uv = (p + 0.5) * OutSz.zw;
+        float3 eh = ToEye(DestPoint(uv, min(zc, 1e30)), hRight, hUp, hBack, hPos);
+        bool ok = eh.z < -1e-6;
+        float2 hu = ok ? ToUv(eh, hTan) : float2(-9, -9);
+        float2 pp = hu * OutSz.xy - 0.5;
+        int2 b = int2(floor(pp)); float2 f = pp - b;
+        ok = ok && b.x >= 1 && b.y >= 1 && b.x + 2 < sz.x && b.y + 2 < sz.y;
+        if (ok) {   // the surface there was this one (not a moved / uncovered one)
+            float ex = -eh.z; bool same = false;
+            float2 hk = hu * KeySz.xy - 0.5; int2 kb = int2(floor(hk));
+            [unroll] for (int j = 0; j < 4; j++) {
+                int2 q = clamp(kb + int2(j & 1, j >> 1), int2(0, 0), int2(KeySz.xy) - 1);
+                float zp = ZOf(HistDepth.Load(int3(q, 0)), Nz.y);
+                if ((ex > 1e5 && zp > 1e5) || abs(zp - ex) <= 0.03 * ex) same = true;
+            }
+            ok = same;
+        }
+        if (ok) {
+            float4 wx = Cr4(f.x), wy = Cr4(f.y); float3 acc = 0, lo = 1e9, hi = -1e9;
+            [unroll] for (int j = 0; j < 4; j++) {
+                float3 r = 0;
+                [unroll] for (int i = 0; i < 4; i++) {
+                    float3 v = History.Load(int3(b + int2(i - 1, j - 1), 0)).rgb; r += v * wx[i];
+                    if (i >= 1 && i <= 2 && j >= 1 && j <= 2) { lo = min(lo, v); hi = max(hi, v); }
+                }
+                acc += r * wy[j];
+            }
+            float3 h = clamp(acc, lo, hi);
+            float3 m = 0, m2 = 0;
+            [unroll] for (int j2 = -1; j2 <= 1; j2++) [unroll] for (int i2 = -1; i2 <= 1; i2++) {
+                float3 y = ToYcc(RecIn.Load(int3(clamp(p + int2(i2, j2), int2(0, 0), sz - 1), 0)).rgb); m += y; m2 += y * y;
+            }
+            m /= 9.0; float3 sd = sqrt(max(m2 / 9.0 - m * m, 0.0)) * Trw.y + 1.0 / 512.0;
+            float3 v = ToYcc(h) - m, a = abs(v / sd); float mx = max(a.x, max(a.y, a.z));
+            if (mx > 1.0) v /= mx;
+            float vel = length(pp - float2(p));
+            float kv = Trw.z > 0.0 ? saturate(1.0 - vel / Trw.z) : 1.0;
+            o = lerp(c.rgb, max(FromYcc(m + v), 0.0), Trw.x * kv);
+        }
+    }
+    Out[p] = float4(o, 1.0);
+}
+)";

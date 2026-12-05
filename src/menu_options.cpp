@@ -21,13 +21,14 @@ namespace menu_options {
 namespace {
 
 vrkit::menu::Placement g_place;  // where the menu panel appears (World / Head anchor)
-std::string g_vrMode;  // "Flat" / "Mono" / "Native", mirrors g_config.vrMode
+std::string g_vrMode;  // "Flat" / "Mono" / "Fast AER" / "Native", mirrors g_config.vrMode
 
-const char* ModeName(int m) { return m == 3 ? "Warp" : m == 2 ? "Native" : m == 1 ? "Mono" : "Flat"; }
+const char* ModeName(int m) { return m == 3 ? "Fast AER" : m == 2 ? "Native" : m == 1 ? "Mono" : "Flat"; }
 
 void ApplyMode() {
-    int m = g_vrMode == "Warp" ? 3 : g_vrMode == "Native" ? 2 : g_vrMode == "Mono" ? 1 : 0;
+    int m = g_vrMode == "Fast AER" ? 3 : g_vrMode == "Native" ? 2 : g_vrMode == "Mono" ? 1 : 0;
     vr::g_config.vrMode = m;
+    if (m == 3) vr::g_config.fastAer = true;
     stereo_render::SetStereoMode(m);
     LOG("Menu: VRMode -> %s", ModeName(m));
 }
@@ -42,16 +43,19 @@ void Register() {
     g_vrMode = ModeName(c.vrMode);
 
     // ---- VR
-    // Frame warp (VRMode Warp) is not offered: it ghosts moving characters in the headset (eye pairing over time, Nov 10).
-    // The config value is still accepted (DevWarp) for development.
-    if (g_vrMode == "Warp") g_vrMode = "Native";
+    // Fast AER (VRMode 3): one eye drawn per tick, the other rebuilt by AER-infill (recon.inc). The older frame warp
+    // shader stays config-only (DevWarp).
     o.AddAction("VR", "Recenter view", [] { xr::RequestRecenter(); },
                 "Make the current head position the centre (same as F8).");
-    auto& mode = o.AddChoice("VR", "VRMode", "VR mode", &g_vrMode, {"Flat", "Mono", "Native"},
+    auto& mode = o.AddChoice("VR", "VRMode", "VR mode", &g_vrMode, {"Flat", "Mono", "Fast AER", "Native"},
                              "Flat: the game on a screen. Mono: head-tracked, same image in both eyes. "
-                             "Native: each eye rendered separately in gameplay (about 2x GPU).",
+                             "Fast AER: stereo at about Mono's cost - one eye rendered per frame, the other rebuilt from it "
+                             "(AER-infill, from GOTGVR by BerZerker96). Native: each eye rendered separately (about 2x GPU).",
                              [] { ApplyMode(); });
-    mode.choiceLabels = {"Flat screen", "Mono (head-tracked)", "Native stereo"};
+    mode.choiceLabels = {"Flat screen", "Mono (head-tracked)", "Fast AER (alternate eyes)", "Native stereo"};
+    o.AddFloat("VR", "AerSmoothing", "Fast AER smoothing", &c.aerSmoothing, 0.f, 0.95f, 0.05f, 2,
+               "Fast AER: how much the rebuilt eye leans on its own last real frame where nothing moves "
+               "(less shimmer between the eyes). 0 = off.");
     o.AddFloat("VR", "RenderScale", "Render resolution", &c.renderScale, 0.f, 2.f, 0.05f, 2,
                "Per-eye resolution in Mono / Native, relative to the headset's recommended size (1.00 = 100 %). "
                "Lower = faster, higher = sharper. 0 = keep the game's own resolution. Applied within a second.");
@@ -152,6 +156,9 @@ void Register() {
     o.AddBool("Game", "DisableCinematicEffects", "Disable cinematic effects", &c.disableCinematicEffects,
               "Cutscene vignette, film grain and chromatic aberration.").needsRestart = true;
     o.AddBool("Game", "VerboseLog", "Verbose log", &c.verboseLog, "More detail in ff16vr.log.");
+    o.AddBool("Game", "AerDebug", "Debug: Fast AER gap colours", &c.aerDebug,
+              "Fast AER: tint the rebuilt eye's gaps - blue from that eye's own last frame, orange filled from the "
+              "picture, red nothing.");
     o.AddAction("Game", "Debug: capture 4 frames (in 5 s)", [] { xr::RequestShotBurst(5000); },
                 "Saves the next 4 frames sent to the headset as xrshot_N.bmp in the game folder, 5 seconds after you "
                 "press it: close the menu and hold still. For bug reports.");
