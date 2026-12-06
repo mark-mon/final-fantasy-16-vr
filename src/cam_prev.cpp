@@ -258,6 +258,35 @@ bool FindCamera(const float nodePos[3], int pass, CamEntry* cur, CamEntry* sameP
     return true;
 }
 
+// The camera whose projection carries exactly this jitter, in this eye's ring only (no fallback): for captures whose
+// camera was not in the ring yet at their dispatch (the right eye, a pass late), looked up again at present time.
+bool ExactCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kRows][4], float used[kRows][4]) {
+    if (eye < 0 || eye > 1 || w <= 0 || h <= 0) return false;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    int bestIx = -1;
+    float best = 1e9f;
+    for (int k = 0; k < kRing; ++k) {
+        const int ix = (g_ringNext[eye] + kRing - 1 - k) % kRing;
+        const CamEntry& e = g_ring[eye][ix];
+        if (!e.valid) continue;
+        const float px = e.rows[7][2] * 0.5f * (float)w, py = e.rows[8][2] * 0.5f * (float)h;
+        const float sx[4] = {1, -1, 1, -1}, sy[4] = {1, 1, -1, -1};
+        for (int c = 0; c < 4; ++c) {
+            const float d = std::fabs(sx[c] * px - jx) + std::fabs(sy[c] * py - jy);
+            if (d < best) best = d, bestIx = ix;
+        }
+    }
+    if (bestIx < 0 || best > 0.01f) return false;
+    const CamEntry& e = g_ring[eye][bestIx];
+    const CamEntry& p = g_ring[eye][(bestIx + kRing - 1) % kRing];
+    memcpy(last, e.rows, kRows * 16);
+    if (p.valid && p.serial < e.serial && Dist(reinterpret_cast<const uint8_t*>(e.rows), reinterpret_cast<const uint8_t*>(p.rows)) <= 2.0f)
+        memcpy(used, p.rows, kRows * 16);
+    else
+        memcpy(used, e.game, kRows * 16);
+    return true;
+}
+
 bool EyeCameraEx(int eye, float last[kRows][4], float used[kRows][4], float game[kRows][4]) {
     if (eye < 0 || eye > 1) return false;
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -297,7 +326,9 @@ bool FindCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kR
             const float sx[4] = {1, -1, 1, -1}, sy[4] = {1, 1, -1, -1};
             for (int c = 0; c < 4; ++c) bo = std::min(bo, std::fabs(sx[c] * px - jx) + std::fabs(sy[c] * py - jy));
         }
-        if (best < 0.01f) g_altVote = 0;
+        // only the left eye votes: the right eye's camera arrives a pass after its dispatch (run 327), so its dispatch
+        // never finds it and matches the left eye's (same jitter, synced) - that is normal, not a wrong phase
+        if (eye != 0 || best < 0.01f) { if (eye == 0) g_altVote = 0; }
         else if (bo < 0.01f && ++g_altVote > 6) {
             g_altPhase ^= 1;
             g_altVote = 0;

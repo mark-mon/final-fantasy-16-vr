@@ -108,6 +108,9 @@ struct Cap {
     uint32_t ord = 0;     // this eye's captures so far at this one
     bool valid = false;
     bool haveObj = false;  // g_obj holds this pass's object motion (mvfix)
+    float jit[2] = {0, 0};  // the dispatch's jitter (render px) and size: the camera looked up again at present time
+    int jw = 0, jh = 0;
+    bool exact = false;     // the camera is the one with exactly this jitter (not the shifted left-eye stand-in)
 };
 // Camera-update serial of a capture: the k-th capture of an eye is its k-th render, which used the k-th camera update,
 // so serial = base + ord. The game thread may already have made the next update when a capture happens, so the
@@ -835,6 +838,11 @@ void OnUpscalerInputs(ID3D12GraphicsCommandList* cl, const stereo_edge::Inputs& 
     cap.valid = CameraOfPass(eye, in, &cap.cam, &cap.prev) || CameraOf(eye, &cap.cam, &cap.prev);  // this pass's camera
     cap.cam.jit[0] = in.haveJitter ? in.jitter[0] : 0.f;
     cap.cam.jit[1] = in.haveJitter ? in.jitter[1] : 0.f;
+    cap.jit[0] = cap.cam.jit[0];
+    cap.jit[1] = cap.cam.jit[1];
+    cap.jw = in.haveJitter ? in.w : 0;
+    cap.jh = in.h;
+    cap.exact = false;
     memcpy(cap.sl, in.sl, sizeof(cap.sl));
     cap.haveSl = in.haveSl;
     cap.mvUv[0] = in.pixPerMvX / (float)in.w;
@@ -1068,7 +1076,38 @@ ID3D12Resource* Rebuild(int source, ID3D12Resource* srcColor, ID3D12Resource* hi
     return g_out;
 }
 
+// Fast AER: the right eye's camera reaches the ring a pass after its dispatch (cam_prev, run 327), so its capture got
+// the left eye's camera moved by the eye offset - a tick old while the head moves: depth and camera disagree, near
+// objects split in the rebuilt eye. At present time the exact camera is there: take it.
+void RefreshCapCamera(int eye) {
+    Cap& c = g_cap[eye][Cur(eye)];
+    if (!c.valid || c.exact || c.jw <= 0 || !stereo_render::WarpActive()) return;
+    float last[cam_prev::kRows][4], used[cam_prev::kRows][4];
+    static long s_ok = 0, s_miss = 0;
+    if (!cam_prev::ExactCameraByJitter(eye, c.jit[0], c.jit[1], c.jw, c.jh, last, used)) {
+        if ((++s_miss % 600) == 1) LOG("Fast AER: eye %d capture camera: no exact match at present time (%ld; %ld found)", eye, s_miss, s_ok);
+        return;
+    }
+    Eye cam, prev;
+    FillEye(last, &cam);
+    FillEye(used, &prev);
+    if (!cam.valid) return;
+    cam.jit[0] = prev.jit[0] = c.jit[0];
+    cam.jit[1] = prev.jit[1] = c.jit[1];
+    c.cam = cam;
+    c.prev = prev;
+    c.exact = true;
+    if (++s_ok == 1 || s_ok % 5000 == 0) LOG("Fast AER: capture cameras refreshed at present time (%ld; %ld without a match)", s_ok, s_miss);
+}
+
+void BeginPresentPair(int eye, uint32_t serial);
 void BeginPresent(int eye, uint32_t serial) {
+    BeginPresentPair(eye, serial);
+    if (eye < 0 || eye > 1) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    RefreshCapCamera(eye);
+}
+void BeginPresentPair(int eye, uint32_t serial) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (eye < 0 || eye > 1) return;
     ++g_presSeq[eye];

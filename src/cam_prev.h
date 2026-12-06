@@ -33,6 +33,7 @@ struct CamEntry {
 // camera of an eye can belong to the NEXT pass (right-eye noise while the head moves, user Nov 10). Fills `last` (that
 // camera) and `used` (the previous camera its motion vectors point to); *back = how many entries back it was found.
 bool FindCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kRows][4], float used[kRows][4], int* back);
+bool ExactCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kRows][4], float used[kRows][4]);
 float EyeSeparation();
 const char* JitterMatchStatus();  // right eye - left eye along the camera's right axis (game units; 0.063 until known)
 bool FindCamera(const float nodePos[3], int pass, CamEntry* cur, CamEntry* samePrev, CamEntry* prevPass);
