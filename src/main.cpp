@@ -31,6 +31,7 @@
 #include "dev_pad.h"
 #include "pass_prof.h"
 #include "dinput_hook.h"
+#include "recorder.h"
 
 static HMODULE g_self = nullptr;
 static HMODULE g_realDinput = nullptr;
@@ -121,6 +122,7 @@ static DWORD WINAPI InitThread(LPVOID) {
 
     LoadConfig();
     exittrace::Install();
+    recorder::Init();  // headset video recording (menu: Record 30 seconds video)
 
     if (!g_config.enabled) {
         LOG("Disabled in config.txt");

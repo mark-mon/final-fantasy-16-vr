@@ -329,14 +329,14 @@ struct ReconConstants {
     float sRight[4], sUp[4], sBack[4], sPos[4];
     float hRight[4], hUp[4], hBack[4], hPos[4];
     float dTan[4], sTan[4], hTan[4];
-    float keySz[4], outSz[4], nz[4], opt[4], trw[4], misc[4], seam[4], jit[4];
+    float keySz[4], outSz[4], nz[4], opt[4], trw[4], misc[4], seam[4], jit[4], mov[4];
 };
-static_assert(sizeof(ReconConstants) == 23 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
+static_assert(sizeof(ReconConstants) == 24 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
 ID3D12RootSignature* g_rcRoot = nullptr;
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
 ID3D12PipelineState* g_rcPso[kRcPasses] = {};
 ID3D12DescriptorHeap* g_rcHeap = nullptr;
-constexpr UINT kRcSrv = 9, kRcUav = 7, kRcTable = kRcSrv + kRcUav;
+constexpr UINT kRcSrv = 10, kRcUav = 7, kRcTable = kRcSrv + kRcUav;
 bool g_rcFailed = false;
 ID3D12Resource *g_rcLfRaw = nullptr, *g_rcLf = nullptr, *g_rcRec = nullptr, *g_rcZ = nullptr, *g_rcRb = nullptr;
 UINT64 g_rcOutW = 0;
@@ -474,6 +474,7 @@ void ReconDescriptors(int table, ID3D12Resource* srcColor, ID3D12Resource* histC
     srv(g_rcLf, kF4);
     srv(g_rcRec, kF4);
     srv(g_rcZ, DXGI_FORMAT_R32_FLOAT);
+    srv(g_obj[source][Cur(source)], DXGI_FORMAT_R16G16_FLOAT);
     uav(g_map, DXGI_FORMAT_R32_UINT);
     uav(g_rcLfRaw, kF4);
     uav(g_rcLf, kF4);
@@ -552,6 +553,12 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     c.jit[1] = js * src.jit[1];
     c.jit[2] = js * held.jit[0];
     c.jit[3] = js * held.jit[1];
+    {
+        const Cap& cs = CurCap(source);
+        c.mov[0] = cs.mvUv[0];
+        c.mov[1] = cs.mvUv[1];
+        c.mov[2] = cs.haveObj ? 1.f : 0.f;
+    }
     {
         static int s_jlog = -1;
         if (s_jlog != cfg.aerJitterFix) {

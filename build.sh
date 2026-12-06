@@ -58,6 +58,6 @@ done
 "$LLVM/bin/lld-link" /nologo /dll /machine:x64 /vfsoverlay:"$VFS" /def:src/exports.def /out:"$OUT/dinput8.dll" \
   /pdb:"$OUT/dinput8.pdb" /debug /opt:ref /opt:icf \
   /libpath:"$TOOLCHAIN/lib/x64" /libpath:"$TOOLCHAIN/Lib/$SDK/um/x64" /libpath:"$TOOLCHAIN/Lib/$SDK/ucrt/x64" \
-  "${OBJS[@]}" kernel32.lib user32.lib d3d12.lib dxgi.lib d3dcompiler.lib
+  "${OBJS[@]}" kernel32.lib user32.lib d3d12.lib dxgi.lib d3dcompiler.lib d3d11.lib mfplat.lib mfuuid.lib mfreadwrite.lib ole32.lib oleaut32.lib
 
 echo "Built $OUT/dinput8.dll"

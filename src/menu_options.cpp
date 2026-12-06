@@ -16,6 +16,7 @@
 #include "vrkit_menu_d3d12.h"
 #include "vrkit_options.h"
 #include "xr_screen.h"
+#include "recorder.h"
 
 namespace menu_options {
 namespace {
@@ -173,6 +174,10 @@ void Register() {
     o.AddAction("Game", "Debug: capture 4 frames (in 5 s)", [] { xr::RequestShotBurst(5000); },
                 "Saves the next 4 frames sent to the headset as xrshot_N.bmp in the game folder, 5 seconds after you "
                 "press it: close the menu and hold still. For bug reports.");
+    o.AddAction("Game", "Record 30 seconds video", [] { recorder::StartClip(); },
+                "Closes this menu and records what the headset shows (both eyes, H.264) for 30 seconds, then opens "
+                "the menu again. Saved in the game folder's 'recordings' folder: rec_<time>.mp4 with its .csv, .json "
+                "and a copy of ff16vr.log.");
 }
 
 }  // namespace

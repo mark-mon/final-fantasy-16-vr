@@ -1,6 +1,7 @@
 #include "config.h"
 #include "fovdlss.h"
 #include "log.h"
+#include "recorder.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -309,6 +310,8 @@ void LoadConfig() {
                 item = Trim(item);
                 if (!item.empty()) c.chainLoad.push_back(Widen(item));
             }
+        } else if (recorder::ConfigKey(key, val)) {
+            // Record* (headset video recorder)
         } else {
             LOG("config.txt:%d: unknown key '%s'", lineNo, key.c_str());
         }

@@ -31,7 +31,9 @@ cbuffer R : register(b0) {
     float4 Misc;    // x footprint, y statistics this frame, z lf map w, w lf map h
     float4 Seam;    // x seamless infill edges on, y step-away band (key cells)
     float4 Jit;     // where a depth texel was sampled, from its centre (render px): xy the drawn depth, zw the history's
-};                  // (the upscaler's jitter, signed by the debug "DLSS Fast AER jitter fix"; 0 = texel centres)
+                    // (the upscaler's jitter, signed by the debug "DLSS Fast AER jitter fix"; 0 = texel centres)
+    float4 Mov;     // the drawn pass's object motion (ObjIn): xy its units -> uv, z present
+};
 Texture2D<float4> Scene : register(t0);      // the drawn eye (output size)
 Texture2D<float4> History : register(t1);    // this eye's last real frame (output size)
 Texture2D<float> SrcDepth : register(t2);    // the drawn eye's depth (render size)
@@ -41,6 +43,7 @@ Texture2D<float4> LfRawIn : register(t5);
 Texture2D<float4> LfIn : register(t6);
 Texture2D<float4> RecIn : register(t7);
 Texture2D<float> ZIn : register(t8);
+Texture2D<float2> ObjIn : register(t9);      // the drawn pass's object motion (render size; moving characters)
 RWTexture2D<uint> Key : register(u0);
 RWTexture2D<float4> LfRaw : register(u1);
 RWTexture2D<float4> LfBlur : register(u2);
@@ -484,6 +487,23 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
             float3 v = ToYcc(h) - m, a = abs(v / sd); float mx = max(a.x, max(a.y, a.z));
             if (mx > 1.0) v /= mx;
             float vel = length(pp - float2(p));
+            // things that move by themselves (characters, cloth, effects): their last real frame is somewhere else -
+            // the depth check alone passes a character's own other part (a ghost inside / beside it). The drawn
+            // pass's object motion at this surface (5 taps, 2 cells apart: the silhouette too), in output pixels
+            // per tick (x2: this eye's last real frame is two ticks old)
+            if (Mov.z > 0.5) {
+                float2 su;
+                if (DrawnUvW(DestPoint(uv, min(zc, 1e30)), su)) {
+                    int2 q = int2(saturate(su) * KeySz.xy);
+                    float om = 0.0;
+                    [unroll] for (int k = 0; k < 5; k++) {
+                        int2 o = k == 0 ? int2(0, 0) : k == 1 ? int2(2, 0) : k == 2 ? int2(-2, 0) : k == 3 ? int2(0, 2) : int2(0, -2);
+                        float2 m = ObjIn.Load(int3(clamp(q + o, int2(0, 0), int2(KeySz.xy) - 1), 0)) * Mov.xy * OutSz.xy;
+                        om = max(om, length(m));
+                    }
+                    vel = max(vel, 2.0 * om);
+                }
+            }
             float kv = Trw.z > 0.0 ? saturate(1.0 - vel / Trw.z) : 1.0;
             o = lerp(c.rgb, max(FromYcc(m + v), 0.0), Trw.x * kv);
         }

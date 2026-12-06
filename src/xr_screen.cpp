@@ -8,6 +8,7 @@
 // queue bound to the OpenXR session.
 
 #include "xr_screen.h"
+#include "recorder.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -1792,6 +1793,19 @@ void NativePresent(ID3D12Resource* bb, uint32_t eyeW, uint32_t eyeH) {
         SaveXrImage(g_xrImages[nf.idx].texture, 1);  // right eye
         g_menuShot = true;
     }
+    if (nf.acquired && (nf.filled & 3) && recorder::Wanted()) {  // headset video: both eyes as sent
+        recorder::View rv[2];
+        for (int e = 0; e < 2; ++e) {
+            const XrCompositionLayerProjectionView& v = nf.views[(nf.filled & 3) == 3 ? e : (nf.filled & 1) ? 0 : 1];
+            const float pr[7] = {v.pose.position.x, v.pose.position.y, v.pose.position.z, v.pose.orientation.x,
+                                 v.pose.orientation.y, v.pose.orientation.z, v.pose.orientation.w};
+            memcpy(rv[e].pose, pr, sizeof(pr));
+            rv[e].fov[0] = v.fov.angleLeft, rv[e].fov[1] = v.fov.angleRight, rv[e].fov[2] = v.fov.angleUp, rv[e].fov[3] = v.fov.angleDown;
+        }
+        const int sl = (nf.filled & 3) == 2 ? 1 : 0, sr = (nf.filled & 3) == 1 ? 0 : 1;
+        recorder::Submit(g_queue, g_xrImages[nf.idx].texture, sl, sr, (int)eyeW, (int)eyeH, (int64_t)nf.fs.predictedDisplayTime,
+                         g_nativeFrames, rv);
+    }
     if (nf.acquired) {
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrReleaseSwapchainImage(g_xrSwap, &ri);
@@ -1963,6 +1977,11 @@ void OnPresent(IDXGISwapChain* sc) {
                 if (XrShotRequested()) {
                     SaveXrImage(g_xrImages[idx].texture);
                     g_menuShot = true;
+                }
+                if (recorder::Wanted()) {  // headset video: the one image (mono / screen) for both eyes
+                    static uint64_t s_flatFrames = 0;
+                    recorder::Submit(g_queue, g_xrImages[idx].texture, 0, 0, (int)g_xrW, (int)g_xrH,
+                                     (int64_t)fs.predictedDisplayTime, ++s_flatFrames, nullptr);
                 }
                 XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 xrReleaseSwapchainImage(g_xrSwap, &ri);

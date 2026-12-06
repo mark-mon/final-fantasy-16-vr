@@ -48,7 +48,9 @@ const char* kHlsl = R"(
 cbuffer P : register(b0) {
     int2 g_off; int2 g_size;        // rendered extent in the game's textures
     float2 g_tex; float g_thr; float g_shift;   // texture size; static threshold (pixels); the previous pass's camera: view x shift
-    float4 g_flags;                  // x: mode, y: have other, z: object sign, w: second pass of the tick
+    float4 g_flags;                  // x: mode, y: have other, z: object sign (x2 alternating), w: 1 second pass of the
+                                     // tick, 2 alternating eyes (Fast AER: one pass per tick, the previous pass the
+                                     // other eye a tick ago, this eye's previous frame two ticks ago)
     float4x4 g_viewToClip;           // sl cameraViewToClip
     float4x4 g_clipToView;           // sl clipToCameraView
     float4x4 g_clipToPrev;           // sl clipToPrevClip (this eye: its previous frame)
@@ -90,7 +92,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         // the previous pass's camera: the other eye (view x shift); for the tick's first pass it is also a tick ago
         float4 vo = view + float4(g_shift, 0.0, 0.0, 0.0);
         float4 co = mul(vo, g_viewToClip);
-        float2 prevPass = NdcOf(g_flags.w > 0.5 ? co : mul(co, g_clipToPrev));
+        bool alt = g_flags.w > 1.5;
+        float2 prevPass = NdcOf(g_flags.w > 0.5 && !alt ? co : mul(co, g_clipToPrev));
+        // alternating: the previous pass was the other eye ONE tick ago, but this eye's previous camera is two ticks
+        // ago - the other eye's camera a tick ago taken half way between now and then
+        if (alt) prevPass = 0.5 * (NdcOf(co) + prevPass);
         obj = game - Vec(ndc, prevPass);
         float m = length(obj * g_tex);
         if (m < g_thr * pxScale) obj = 0.0;  // noise
@@ -98,7 +104,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     g_obj[p] = obj;  // the raw object part (the frame warp marks moving things by it, including fast ones)
     if (length(obj * g_tex) > 12.0 * pxScale) obj = 0.0;  // no plausible object motion for the upscaler (a bad frame)
     g_depthOut[p] = d;
-    if (mode == 3 && g_flags.y > 0.5) {
+    if (mode == 3 && g_flags.y > 0.5 && g_flags.w < 1.5) {
         // second pass of the tick: no object motion of its own; take the first pass's at the same surface point
         float4 vo = view + float4(g_shift, 0.0, 0.0, 0.0);  // the other eye's camera (this tick's first pass)
         float4 co = mul(vo, g_viewToClip);
@@ -368,7 +374,11 @@ ID3D12Resource* Run(ID3D12GraphicsCommandList* cl, const stereo_edge::Inputs& in
     // (view x) of this tick, view 1's one at +separation a tick ago: view 1 is drawn first.
     if (!in.haveSl) { Why("no Streamline constants"); return nullptr; }
     const int eye = in.eye;
-    const bool second = eye == 0;  // runs 296 / 297: view 1's objects have a tick-old previous pass, view 0's this tick's
+    // Fast AER (alternating eyes): one pass per tick - every pass is a tick's first; the object motion the game
+    // gives covers one tick, this eye's upscaler history is two ticks old: twice the object motion (moving
+    // characters ghosted at half their motion before)
+    const bool alt = stereo_render::WarpActive();
+    const bool second = !alt && eye == 0;  // runs 296 / 297: view 1's objects have a tick-old previous pass, view 0's this tick's
     EyeRes& r = g_eye[eye];
     EyeRes& o = g_eye[eye ^ 1];
     if (!EnsureRes(eye, md, (UINT)in.w, (UINT)in.h)) { Why("textures"); return nullptr; }
@@ -407,8 +417,8 @@ ID3D12Resource* Run(ID3D12GraphicsCommandList* cl, const stereo_edge::Inputs& in
     cb.shift = shift;
     cb.flags[0] = (float)mode;
     cb.flags[1] = haveOther ? 1.f : 0.f;
-    cb.flags[2] = (float)g_objSign.load();
-    cb.flags[3] = second ? 1.f : 0.f;
+    cb.flags[2] = (float)g_objSign.load() * (alt ? 2.f : 1.f);
+    cb.flags[3] = alt ? 2.f : second ? 1.f : 0.f;
     memcpy(cb.viewToClip, in.sl + 32, 64);
     memcpy(cb.clipToView, in.sl + 96, 64);
     memcpy(cb.clipToPrev, in.sl + 224, 64);
