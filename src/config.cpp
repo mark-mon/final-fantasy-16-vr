@@ -236,7 +236,8 @@ void LoadConfig() {
         else if (key == "devheadsway") sscanf_s(val.c_str(), "%f,%f,%f", &c.devHeadSwayM, &c.devHeadSwayDeg, &c.devHeadSwayPeriod);
         else if (key == "cinematictheater") c.cinematicTheater = ParseBool(val);
         else if (key == "warpobjects") c.warpObjects = ParseBool(val);
-        else if (key == "aersmoothing") c.aerSmoothing = std::clamp((float)atof(val.c_str()), 0.0f, 0.95f);
+        else if (key == "aersmoothingv2") c.aerSmoothing = std::clamp((float)atof(val.c_str()), 0.0f, 0.95f);
+        else if (key == "aersmoothing") LOG("config.txt:%d: AerSmoothing is ignored (now AerSmoothingV2, default 0)", lineNo);
         else if (key == "aerlfmatch") c.aerLfMatch = ParseBool(val);
         else if (key == "aernearlimit") c.aerNearLimit = std::clamp((float)atof(val.c_str()), 0.0f, 2.0f);
         else if (key == "aerdebug") c.aerDebug = ParseBool(val);

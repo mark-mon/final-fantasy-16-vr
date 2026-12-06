@@ -459,14 +459,16 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
         int2 b = int2(floor(pp)); float2 f = pp - b;
         ok = ok && b.x >= 1 && b.y >= 1 && b.x + 2 < sz.x && b.y + 2 < sz.y;
         if (ok) {   // the surface there was this one (not a moved / uncovered one)
-            float ex = -eh.z; bool same = false;
+            // ALL four history depth texels must be this surface (any one let a silhouette mix the background
+            // into a moving character: a see-through ghost in the rebuilt eye, user video Dec 5)
+            float ex = -eh.z; int same = 0;
             float2 hk = hu * KeySz.xy - 0.5 - Jit.zw; int2 kb = int2(floor(hk));
             [unroll] for (int j = 0; j < 4; j++) {
                 int2 q = clamp(kb + int2(j & 1, j >> 1), int2(0, 0), int2(KeySz.xy) - 1);
                 float zp = ZOf(HistDepth.Load(int3(q, 0)), Nz.y);
-                if ((ex > 1e5 && zp > 1e5) || abs(zp - ex) <= 0.03 * ex) same = true;
+                if ((ex > 1e5 && zp > 1e5) || abs(zp - ex) <= 0.03 * ex) same++;
             }
-            ok = same;
+            ok = same == 4;
         }
         if (ok) {
             float4 wx = Cr4(f.x), wy = Cr4(f.y); float3 acc = 0, lo = 1e9, hi = -1e9;

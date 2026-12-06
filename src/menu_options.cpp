@@ -54,7 +54,7 @@ void Register() {
                              "(AER-infill, from GOTGVR by BerZerker96). Native: each eye rendered separately (about 2x GPU).",
                              [] { ApplyMode(); });
     mode.choiceLabels = {"Flat screen", "Mono (head-tracked)", "Fast AER (alternate eyes)", "Native stereo"};
-    o.AddFloat("VR", "AerSmoothing", "Fast AER smoothing", &c.aerSmoothing, 0.f, 0.95f, 0.05f, 2,
+    o.AddFloat("VR", "AerSmoothingV2", "Fast AER smoothing", &c.aerSmoothing, 0.f, 0.95f, 0.05f, 2,
                "Fast AER: how much the rebuilt eye leans on its own last real frame where nothing moves "
                "(less shimmer between the eyes). 0 = off.");
     o.AddFloat("VR", "RenderScale", "Render resolution", &c.renderScale, 0.f, 2.f, 0.05f, 2,

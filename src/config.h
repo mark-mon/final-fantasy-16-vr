@@ -66,7 +66,8 @@ struct Config {
     // Fast AER (VRMode FastAER = 3, recon.inc): one eye drawn per tick, the other rebuilt by AER-infill. fastAer false
     // with VRMode 3 = the older frame warp shader (config DevWarp).
     bool fastAer = true;
-    float aerSmoothing = 0.85f;  // rebuilt eye blended toward its own last real frame (0 off)
+    float aerSmoothing = 0.0f;   // rebuilt eye blended toward its own last real frame (0 off: default, as GOTGVR; it
+                                 // ghosted moving characters, Dec 5). Config key AerSmoothingV2 (the old value is dropped)
     bool aerLfMatch = true;      // low-frequency match (screen-anchored effects do not strobe between the eyes)
     float aerNearLimit = 0.35f;  // close-object limit, metres (0 off)
     bool aerSeamless = true;
