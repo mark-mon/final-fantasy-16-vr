@@ -22,12 +22,12 @@ namespace menu_options {
 namespace {
 
 vrkit::menu::Placement g_place;  // where the menu panel appears (World / Head anchor)
-std::string g_vrMode;  // "Flat" / "Mono" / "Fast AER" / "Native", mirrors g_config.vrMode
+std::string g_vrMode;  // "Flat" / "Mono" / "Stereo Rebuild" / "Native", mirrors g_config.vrMode
 
-const char* ModeName(int m) { return m == 3 ? "Fast AER" : m == 2 ? "Native" : m == 1 ? "Mono" : "Flat"; }
+const char* ModeName(int m) { return m == 3 ? "Stereo Rebuild" : m == 2 ? "Native" : m == 1 ? "Mono" : "Flat"; }
 
 void ApplyMode() {
-    int m = g_vrMode == "Fast AER" ? 3 : g_vrMode == "Native" ? 2 : g_vrMode == "Mono" ? 1 : 0;
+    int m = g_vrMode == "Stereo Rebuild" ? 3 : g_vrMode == "Native" ? 2 : g_vrMode == "Mono" ? 1 : 0;
     vr::g_config.vrMode = m;
     if (m == 3) vr::g_config.fastAer = true;
     stereo_render::SetStereoMode(m);
@@ -44,18 +44,18 @@ void Register() {
     g_vrMode = ModeName(c.vrMode);
 
     // ---- VR
-    // Fast AER (VRMode 3): one eye drawn per tick, the other rebuilt by AER-infill (recon.inc). The older frame warp
+    // Stereo Rebuild (VRMode 3, internally Fast AER): one eye drawn per tick, the other rebuilt by AER-infill (recon.inc). The older frame warp
     // shader stays config-only (DevWarp).
     o.AddAction("VR", "Recenter view", [] { xr::RequestRecenter(); },
                 "Make the current head position the centre (same as F8).");
-    auto& mode = o.AddChoice("VR", "VRMode", "VR mode", &g_vrMode, {"Flat", "Mono", "Fast AER", "Native"},
+    auto& mode = o.AddChoice("VR", "VRMode", "VR mode", &g_vrMode, {"Flat", "Mono", "Stereo Rebuild", "Native"},
                              "Flat: the game on a screen. Mono: head-tracked, same image in both eyes. "
-                             "Fast AER: stereo at about Mono's cost - one eye rendered per frame, the other rebuilt from it "
-                             "(AER-infill, from GOTGVR by BerZerker96). Native: each eye rendered separately (about 2x GPU).",
+                             "Stereo Rebuild: much faster full frame AER but may have some artifacts. Native: each eye "
+                             "rendered separately (about 2x GPU).",
                              [] { ApplyMode(); });
-    mode.choiceLabels = {"Flat screen", "Mono (head-tracked)", "Fast AER (alternate eyes)", "Native stereo"};
-    o.AddFloat("VR", "AerSmoothingV2", "Fast AER smoothing", &c.aerSmoothing, 0.f, 0.95f, 0.05f, 2,
-               "Fast AER: how much the rebuilt eye leans on its own last real frame where nothing moves "
+    mode.choiceLabels = {"Flat screen", "Mono (head-tracked)", "Stereo Rebuild", "Native stereo"};
+    o.AddFloat("VR", "AerSmoothingV2", "Stereo Rebuild smoothing", &c.aerSmoothing, 0.f, 0.95f, 0.05f, 2,
+               "Stereo Rebuild: how much the rebuilt eye leans on its own last real frame where nothing moves "
                "(less shimmer between the eyes). 0 = off.");
     o.AddFloat("VR", "RenderScale", "Render resolution", &c.renderScale, 0.f, 2.f, 0.05f, 2,
                "Per-eye resolution in Mono / Native, relative to the headset's recommended size (1.00 = 100 %). "
@@ -157,19 +157,19 @@ void Register() {
     o.AddBool("Game", "DisableCinematicEffects", "Disable cinematic effects", &c.disableCinematicEffects,
               "Cutscene vignette, film grain and chromatic aberration.").needsRestart = true;
     o.AddBool("Game", "VerboseLog", "Verbose log", &c.verboseLog, "More detail in ff16vr.log.");
-    o.AddBool("VR", "AerSeamless", "Fast AER seamless edges", &c.aerSeamless,
-              "Fast AER: no thin outline where the filled-in areas meet the picture, no second copy of thin things "
+    o.AddBool("VR", "AerSeamless", "Stereo Rebuild seamless edges", &c.aerSeamless,
+              "Stereo Rebuild: no thin outline where the filled-in areas meet the picture, no second copy of thin things "
               "(hair, poles). Its own small pass.");
     static std::string s_aerJit;
     s_aerJit = c.aerJitterFix == 1 ? "1" : c.aerJitterFix == 2 ? "2" : "Off";
-    auto& aj = o.AddChoice("Game", "DlssFastAerJitterFix", "Debug: DLSS Fast AER jitter fix", &s_aerJit, {"Off", "1", "2"},
-                           "Fast AER with DLSS / FSR: read the depth where the upscaler's jittered render sampled it. 1 and 2 "
+    auto& aj = o.AddChoice("Game", "DlssFastAerJitterFix", "Debug: DLSS Stereo Rebuild jitter fix", &s_aerJit, {"Off", "1", "2"},
+                           "Stereo Rebuild with DLSS / FSR: read the depth where the upscaler's jittered render sampled it. 1 and 2 "
                            "are the two possible directions - the right one gives steadier infill edges, the wrong one "
                            "worse. Off = as before.",
                            [] { vr::g_config.aerJitterFix = s_aerJit == "1" ? 1 : s_aerJit == "2" ? 2 : 0; });
     aj.choiceLabels = {"Off", "Mode 1", "Mode 2"};
-    o.AddBool("Game", "AerDebug", "Debug: Fast AER gap colours", &c.aerDebug,
-              "Fast AER: tint the rebuilt eye's gaps - blue from that eye's own last frame, orange filled from the "
+    o.AddBool("Game", "AerDebug", "Debug: Stereo Rebuild gap colours", &c.aerDebug,
+              "Stereo Rebuild: tint the rebuilt eye's gaps - blue from that eye's own last frame, orange filled from the "
               "picture, red nothing.");
     o.AddAction("Game", "Debug: capture 4 frames (in 5 s)", [] { xr::RequestShotBurst(5000); },
                 "Saves the next 4 frames sent to the headset as xrshot_N.bmp in the game folder, 5 seconds after you "

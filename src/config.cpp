@@ -28,7 +28,7 @@ static const char* kDefaultConfig =
     "\n"
     "# Flat   = the game on a virtual screen in front of you\n"
     "# Mono   = head-tracked: the game camera follows the headset and fills your view (same image in both eyes)\n"
-    "# FastAER = stereo at about Mono's cost: one eye rendered per frame, alternating; the other eye rebuilt from it by\n"
+    "# StereoRebuild = stereo at about Mono's cost: one eye rendered per frame, alternating; the other eye rebuilt from it by\n"
     "#          AER-infill (GOTGVR's Stereo Recon by BerZerker96). Gaps behind objects come from that eye's own last frame.\n"
     "# Native = full stereo: in gameplay each eye is rendered from its own position (about twice the GPU cost)\n"
     "# F8 recenters.\n"
@@ -275,10 +275,10 @@ void LoadConfig() {
             if (m == "flat" || m == "0") c.vrMode = 0;
             else if (m == "mono" || m == "1") c.vrMode = 1;
             else if (m == "native" || m == "2") c.vrMode = 2;
-            else if (m == "fastaer" || m == "fast aer" || m == "aer" || m == "3") { c.vrMode = 3; c.fastAer = true; }
+            else if (m == "stereo rebuild" || m == "stereorebuild" || m == "rebuild" || m == "fastaer" || m == "fast aer" || m == "aer" || m == "3") { c.vrMode = 3; c.fastAer = true; }
             else if (m == "devwarp") { c.vrMode = 3; c.fastAer = false; }  // the older frame warp shader (development)
-            else if (m == "warp") { c.vrMode = 3; c.fastAer = true; LOG("config.txt:%d: VRMode Warp is now Fast AER", lineNo); }
-            else LOG("config.txt:%d: VRMode '%s' unknown (Flat, Mono, FastAER, Native); using Flat", lineNo, val.c_str());
+            else if (m == "warp") { c.vrMode = 3; c.fastAer = true; LOG("config.txt:%d: VRMode Warp is now Stereo Rebuild", lineNo); }
+            else LOG("config.txt:%d: VRMode '%s' unknown (Flat, Mono, StereoRebuild, Native); using Flat", lineNo, val.c_str());
         }
         else if (key == "positiontracking") c.positionTracking = ParseBool(val);
         else if (key == "worldscale") c.worldScale = std::clamp((float)atof(val.c_str()), 0.01f, 100.0f);
@@ -330,7 +330,7 @@ void LoadConfig() {
         "LoadAsiPlugins=%d ChainLoad=%zu VerboseLog=%d",
         g_config.enabled, g_config.screenDistance, g_config.screenWidth, g_config.screenVerticalOffset,
         g_config.recenterKey, g_config.loadAsiPlugins, g_config.chainLoad.size(), g_config.verboseLog);
-    static const char* kModes[] = {"Flat", "Mono", "Native", "FastAER"};
+    static const char* kModes[] = {"Flat", "Mono", "Native", "StereoRebuild"};
     LOG("Config: VROutput=%d VRMode=%s PositionTracking=%d WorldScale=%.2f PoseLatencyFrames=%d FovScale=%.2f",
         g_config.vrOutput, kModes[g_config.vrMode], g_config.positionTracking, g_config.worldScale, g_config.poseLatencyFrames,
         g_config.fovScale);
