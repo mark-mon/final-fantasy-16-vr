@@ -71,6 +71,7 @@ struct Config {
     bool aerLfMatch = true;      // low-frequency match (screen-anchored effects do not strobe between the eyes)
     float aerNearLimit = 0.35f;  // close-object limit, metres (0 off)
     bool aerSeamless = true;
+    int aerPairLag = 0;          // Fast AER: present paired with the eye's latest capture (0), one older (1), counted (-1)
     int aerJitterFix = 0;        // debug: depth read on the upscaler's jittered grid (0 off, 1 / 2 the two signs)     // seamless infill edges (thin-object strips, the seen pixels beside a hole)
     bool aerDebug = false;       // tint: orange gaps filled from the picture, blue the eye's own last frame, red nothing
 

@@ -127,6 +127,10 @@ std::atomic<int> g_mvSign{-1};  // FF16 motion vectors point away from the previ
 std::atomic<int> g_view{0};
 std::atomic<int> g_prevMode{0};
 std::atomic<bool> g_pairBySerial{false};
+// Fast AER: how many of an eye's captures its present runs behind, forced (-1: counted). The counted value drifted
+// apart between the eyes in the user's log (Dec 5: eye 0 one behind, eye 1 none) - an eye whose picture is paired
+// with the depth of a different render draws near objects twice when the head moves.
+std::atomic<int> g_forceLag{-2};  // -2: config
 std::atomic<int> g_order{3};  // source order (Rebuild); 3 catches moving things by depth alone (no motion vectors)
 bool g_selfCheck = false;  // lab views 5 / 6 (under g_mutex)
 
@@ -1085,6 +1089,19 @@ void BeginPresent(int eye, uint32_t serial) {
         if ((++s_none % 300) == 1) LOG("Frame warp: eye %d present: no capture with camera serial %u (counting instead)", eye, serial);
     }
     static int s_lag[2] = {-1, -1};
+    {
+        int fl = g_forceLag.load();
+        if (fl == -2) fl = vr::g_config.aerPairLag;
+        if (fl >= 0 && fl < kCaps && g_capSeq[eye] > (UINT)fl) {
+            g_presSeq[eye] = g_capSeq[eye] - (UINT)fl;
+            static int s_flog[2] = {-1, -1};
+            if (s_flog[eye] != fl) {
+                s_flog[eye] = fl;
+                LOG("Frame warp: eye %d presents paired with the capture %d behind the latest (forced)", eye, fl);
+            }
+            return;
+        }
+    }
     int lag = (int)g_capSeq[eye] - (int)g_presSeq[eye];  // captures the game is ahead of this present
     if (lag < 0) {  // more presents than renders (menus, mode switches): this present shows the latest render
         g_presSeq[eye] = g_capSeq[eye];
@@ -1198,6 +1215,9 @@ void Poll() {
             cam_prev::RequestTrace(v);
         } else if (!strcmp(cmd, "cbdump")) {
             cam_prev::RequestCbDump(v);
+        } else if (!strcmp(cmd, "aerlag")) {
+            g_forceLag = v;
+            LOG("Fast AER: present / capture pairing %d (-1 counted, -2 config)", v);
         } else if (!strcmp(cmd, "pair")) {
             g_pairBySerial = v != 0;
             LOG("Frame warp: pair captures by camera serial %d", v);
