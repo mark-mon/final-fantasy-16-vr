@@ -238,7 +238,8 @@ void LoadConfig() {
         else if (key == "warpobjects") c.warpObjects = ParseBool(val);
         else if (key == "aersmoothingv2") c.aerSmoothing = std::clamp((float)atof(val.c_str()), 0.0f, 0.95f);
         else if (key == "aersmoothing") LOG("config.txt:%d: AerSmoothing is ignored (now AerSmoothingV2, default 0)", lineNo);
-        else if (key == "aerlfmatch") c.aerLfMatch = ParseBool(val);
+        else if (key == "aerlfmatchv2") c.aerLfMatch = ParseBool(val);
+        else if (key == "aerlfmatch") LOG("config.txt:%d: AerLfMatch is ignored (now AerLfMatchV2, default off)", lineNo);
         else if (key == "aernearlimit") c.aerNearLimit = std::clamp((float)atof(val.c_str()), 0.0f, 2.0f);
         else if (key == "aerdebug") c.aerDebug = ParseBool(val);
         else if (key == "aerseamless") c.aerSeamless = ParseBool(val);

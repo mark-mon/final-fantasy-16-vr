@@ -68,7 +68,8 @@ struct Config {
     bool fastAer = true;
     float aerSmoothing = 0.0f;   // rebuilt eye blended toward its own last real frame (0 off: default, as GOTGVR; it
                                  // ghosted moving characters, Dec 5). Config key AerSmoothingV2 (the old value is dropped)
-    bool aerLfMatch = true;      // low-frequency match (screen-anchored effects do not strobe between the eyes)
+    bool aerLfMatch = false;     // low-frequency match (AerLfMatchV2). Off: runs 362 (head still, vs Native truth) - the
+                                 // rebuilt eye's error 5.0 with it, 2.8 without, and a see-through ghost of characters
     float aerNearLimit = 0.35f;  // close-object limit, metres (0 off)
     bool aerSeamless = true;
     int aerPairLag = 0;          // Fast AER: present paired with the eye's latest capture (0), one older (1), counted (-1)
