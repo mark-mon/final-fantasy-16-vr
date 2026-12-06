@@ -240,6 +240,10 @@ void LoadConfig() {
         else if (key == "aernearlimit") c.aerNearLimit = std::clamp((float)atof(val.c_str()), 0.0f, 2.0f);
         else if (key == "aerdebug") c.aerDebug = ParseBool(val);
         else if (key == "aerseamless") c.aerSeamless = ParseBool(val);
+        else if (key == "dlssfastaerjitterfix" || key == "aerjitterfix") {
+            const std::string m = Lower(val);
+            c.aerJitterFix = (m == "1" || m == "mode 1") ? 1 : (m == "2" || m == "mode 2") ? 2 : 0;
+        }
         else if (key == "warpedgeband") c.warpBand = std::clamp(atoi(val.c_str()), 0, 16);
         else if (key == "warpbacksign") c.warpBackSign = atoi(val.c_str()) < 0 ? -1 : 1;
         else if (key == "warpmotion") c.warpMotion = ParseBool(val);

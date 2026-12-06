@@ -95,6 +95,7 @@ struct Eye {
     float right[3], up[3], back[3], pos[3];
     float tan[4];  // left, right, up, down
     float nearZ;
+    float jit[2] = {0, 0};  // the upscaler's jitter of this pass (render pixels): where its depth was sampled
     bool valid = false;
 };
 Eye g_held[2], g_heldPrev[2];
@@ -328,9 +329,9 @@ struct ReconConstants {
     float sRight[4], sUp[4], sBack[4], sPos[4];
     float hRight[4], hUp[4], hBack[4], hPos[4];
     float dTan[4], sTan[4], hTan[4];
-    float keySz[4], outSz[4], nz[4], opt[4], trw[4], misc[4], seam[4];
+    float keySz[4], outSz[4], nz[4], opt[4], trw[4], misc[4], seam[4], jit[4];
 };
-static_assert(sizeof(ReconConstants) == 22 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
+static_assert(sizeof(ReconConstants) == 23 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
 ID3D12RootSignature* g_rcRoot = nullptr;
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
 ID3D12PipelineState* g_rcPso[kRcPasses] = {};
@@ -544,6 +545,20 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     const bool seam = cfg.aerSeamless;
     c.seam[0] = seam ? 1.f : 0.f;
     c.seam[1] = g_w < g_rcOutW ? 4.f : 2.f;
+    // debug "DLSS Fast AER jitter fix": the depth was rasterised on the upscaler's jittered grid; read it there.
+    // 1 / 2 = the two possible signs of the jitter offset (render pixels), 0 = off (texel centres)
+    const float js = cfg.aerJitterFix == 1 ? 1.f : cfg.aerJitterFix == 2 ? -1.f : 0.f;
+    c.jit[0] = js * src.jit[0];
+    c.jit[1] = js * src.jit[1];
+    c.jit[2] = js * held.jit[0];
+    c.jit[3] = js * held.jit[1];
+    {
+        static int s_jlog = -1;
+        if (s_jlog != cfg.aerJitterFix) {
+            s_jlog = cfg.aerJitterFix;
+            LOG("Fast AER: jitter fix %d (drawn depth jitter %.3f %.3f render px)", cfg.aerJitterFix, src.jit[0], src.jit[1]);
+        }
+    }
     ReconDescriptors(source, srcColor, histTex, histDepth, source);
 
     const auto kPs = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kNps = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -804,6 +819,8 @@ void OnUpscalerInputs(ID3D12GraphicsCommandList* cl, const stereo_edge::Inputs& 
         }
     }
     cap.valid = CameraOfPass(eye, in, &cap.cam, &cap.prev) || CameraOf(eye, &cap.cam, &cap.prev);  // this pass's camera
+    cap.cam.jit[0] = in.haveJitter ? in.jitter[0] : 0.f;
+    cap.cam.jit[1] = in.haveJitter ? in.jitter[1] : 0.f;
     memcpy(cap.sl, in.sl, sizeof(cap.sl));
     cap.haveSl = in.haveSl;
     cap.mvUv[0] = in.pixPerMvX / (float)in.w;
@@ -1197,6 +1214,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aerseam")) {
             vr::g_config.aerSeamless = v != 0;
             LOG("Fast AER: seamless infill edges %d", v);
+        } else if (!strcmp(cmd, "aerjit") && v >= 0 && v <= 2) {
+            vr::g_config.aerJitterFix = v;
+            LOG("Fast AER: jitter fix %d", v);
         } else if (!strcmp(cmd, "aerlf")) {
             vr::g_config.aerLfMatch = v != 0;
             LOG("Fast AER: low-frequency match %d", v);

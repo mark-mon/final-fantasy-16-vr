@@ -30,7 +30,8 @@ cbuffer R : register(b0) {
     float4 Trw;     // x smoothing weight, y clip gamma, z motion (px) at which it is gone, w on
     float4 Misc;    // x footprint, y statistics this frame, z lf map w, w lf map h
     float4 Seam;    // x seamless infill edges on, y step-away band (key cells)
-};
+    float4 Jit;     // where a depth texel was sampled, from its centre (render px): xy the drawn depth, zw the history's
+};                  // (the upscaler's jitter, signed by the debug "DLSS Fast AER jitter fix"; 0 = texel centres)
 Texture2D<float4> Scene : register(t0);      // the drawn eye (output size)
 Texture2D<float4> History : register(t1);    // this eye's last real frame (output size)
 Texture2D<float> SrcDepth : register(t2);    // the drawn eye's depth (render size)
@@ -105,7 +106,7 @@ void SplatKey(float3 w) {
 }
 void forwardPoint(uint3 t, uint2 lt) {
     if (t.x >= (uint)KeySz.x || t.y >= (uint)KeySz.y) return;
-    float2 uv = (t.xy + 0.5) * KeySz.zw;
+    float2 uv = (t.xy + 0.5 + Jit.xy) * KeySz.zw;
     float wc = WL(lt, 0, 0);
     float z = wc > 1e-30 ? 1.0 / wc : 1e30;
     {
@@ -199,7 +200,7 @@ bool HistFind(float2 uv, float z, out float2 hu, out float hw) {
     bool ok = false;
     [unroll] for (int it = 0; it < 4; it++) {
         if (!ok && Inside(hu)) {
-            float hz = ZOf(HistDepth.Load(int3(min(int2(hu * KeySz.xy), int2(KeySz.xy) - 1), 0)), Nz.y);
+            float hz = ZOf(HistDepth.Load(int3(clamp(int2(floor(hu * KeySz.xy - Jit.zw)), int2(0, 0), int2(KeySz.xy) - 1), 0)), Nz.y);
             float3 ed = ToEye(ToWorld(EyeRay(hu, hTan) * hz, hRight, hUp, hBack, hPos), dRight, dUp, dBack, dPos);
             if (ed.z < -1e-6) {
                 float2 miss = uv - ToUv(ed, dTan);
@@ -363,7 +364,7 @@ bool HiddenInDrawn(float3 w, float2 su) {
     float3 e = ToEye(w, sRight, sUp, sBack, sPos);
     float zp = -e.z;
     if (zp <= 1e-6 || zp >= 1e29) return false;
-    int2 q = min(int2(su * KeySz.xy), int2(KeySz.xy) - 1);
+    int2 q = clamp(int2(floor(su * KeySz.xy - Jit.xy)), int2(0, 0), int2(KeySz.xy) - 1);
     [unroll] for (int i = -1; i <= 1; i++) {
         float zb = ZOf(SrcDepth.Load(int3(clamp(q + int2(i, 0), int2(0, 0), int2(KeySz.xy) - 1), 0)), Nz.x);
         if (zb <= zp * 0.85) return true;
@@ -456,7 +457,7 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
         ok = ok && b.x >= 1 && b.y >= 1 && b.x + 2 < sz.x && b.y + 2 < sz.y;
         if (ok) {   // the surface there was this one (not a moved / uncovered one)
             float ex = -eh.z; bool same = false;
-            float2 hk = hu * KeySz.xy - 0.5; int2 kb = int2(floor(hk));
+            float2 hk = hu * KeySz.xy - 0.5 - Jit.zw; int2 kb = int2(floor(hk));
             [unroll] for (int j = 0; j < 4; j++) {
                 int2 q = clamp(kb + int2(j & 1, j >> 1), int2(0, 0), int2(KeySz.xy) - 1);
                 float zp = ZOf(HistDepth.Load(int3(q, 0)), Nz.y);

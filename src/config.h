@@ -69,7 +69,8 @@ struct Config {
     float aerSmoothing = 0.85f;  // rebuilt eye blended toward its own last real frame (0 off)
     bool aerLfMatch = true;      // low-frequency match (screen-anchored effects do not strobe between the eyes)
     float aerNearLimit = 0.35f;  // close-object limit, metres (0 off)
-    bool aerSeamless = true;     // seamless infill edges (thin-object strips, the seen pixels beside a hole)
+    bool aerSeamless = true;
+    int aerJitterFix = 0;        // debug: depth read on the upscaler's jittered grid (0 off, 1 / 2 the two signs)     // seamless infill edges (thin-object strips, the seen pixels beside a hole)
     bool aerDebug = false;       // tint: orange gaps filled from the picture, blue the eye's own last frame, red nothing
 
     // Fixed foveated rendering (VRS Tier 2) in Mono / Native: full rate inside foveatedInner, 2x2 to foveatedMiddle,

@@ -159,6 +159,14 @@ void Register() {
     o.AddBool("VR", "AerSeamless", "Fast AER seamless edges", &c.aerSeamless,
               "Fast AER: no thin outline where the filled-in areas meet the picture, no second copy of thin things "
               "(hair, poles). Its own small pass.");
+    static std::string s_aerJit;
+    s_aerJit = c.aerJitterFix == 1 ? "1" : c.aerJitterFix == 2 ? "2" : "Off";
+    auto& aj = o.AddChoice("Game", "DlssFastAerJitterFix", "Debug: DLSS Fast AER jitter fix", &s_aerJit, {"Off", "1", "2"},
+                           "Fast AER with DLSS / FSR: read the depth where the upscaler's jittered render sampled it. 1 and 2 "
+                           "are the two possible directions - the right one gives steadier infill edges, the wrong one "
+                           "worse. Off = as before.",
+                           [] { vr::g_config.aerJitterFix = s_aerJit == "1" ? 1 : s_aerJit == "2" ? 2 : 0; });
+    aj.choiceLabels = {"Off", "Mode 1", "Mode 2"};
     o.AddBool("Game", "AerDebug", "Debug: Fast AER gap colours", &c.aerDebug,
               "Fast AER: tint the rebuilt eye's gaps - blue from that eye's own last frame, orange filled from the "
               "picture, red nothing.");
