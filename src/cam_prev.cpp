@@ -49,7 +49,8 @@ struct EyeHist {
 };
 EyeHist g_eye[2];
 constexpr int kRing = 8;
-CamEntry g_ring[2][kRing];  // recent cameras per eye (most recent at g_ringNext - 1)
+CamEntry g_ring[2][kRing];
+std::atomic<int> g_altPhase{0}, g_altVote{0};  // Fast AER: camera eye = (pass serial + phase) & 1  // recent cameras per eye (most recent at g_ringNext - 1)
 int g_ringNext[2] = {};
 std::mutex g_mutex;
 std::atomic<int> g_mode{1};  // dev: 0 off, 1 auto (per-eye DLSS evaluating), 2 always
@@ -125,24 +126,11 @@ extern "C" void CamCbFinalise(uint8_t* cb, uint8_t* view) {
     float lat = 0;
     int eye = EyeOf(cb, &lat);
     // Fast AER (alternating eyes): consecutive passes alternate eyes, so the eye follows the pass serial's parity. The
-    // phase is voted by the lateral-offset classifier (right of the node = right eye) - robust where the classifier
-    // alone filed both eyes under eye 0 (test 350) and where the frame's eye at finalise time is already the next
-    // pass's (test 352: the right eye's camera filed as the left).
-    if (stereo_render::WarpActive()) {
-        static int s_phase = 0, s_vote = 0;
-        static std::atomic<long> s_flips{0};
-        const int par = (int)((camera_hook::PassSerial() + (unsigned long long)s_phase) & 1ull);
-        if (eye >= 0 && std::fabs(lat) >= 0.01f) {
-            s_vote += eye != par ? 1 : -1;
-            if (s_vote < 0) s_vote = 0;
-            if (s_vote > 12) {
-                s_phase ^= 1;
-                s_vote = 0;
-                LOG("Per-eye motion vectors: alternating eyes - camera eye phase flipped (%ld)", ++s_flips);
-            }
-        }
-        eye = (int)((camera_hook::PassSerial() + (unsigned long long)s_phase) & 1ull);
-    }
+    // phase is corrected from the upscaler side (FindCameraByJitter: a dispatch whose exact jitter is only in the
+    // other eye's ring). The lateral-offset classifier filed both eyes under eye 0 there (test 350) and voted the
+    // phase wrong under head sway (test 353).
+    if (stereo_render::WarpActive())
+        eye = (int)((camera_hook::PassSerial() + (unsigned long long)g_altPhase.load()) & 1ull);
     if (eye < 0) return;  // not a stereo eye camera (other views, mono)
     g_lat[eye] = lat;
     if (!memcmp(cb, cb + kParam, kParam)) return;  // the view runs without history (previous == current)
@@ -297,6 +285,25 @@ bool FindCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kR
         for (int c = 0; c < 4; ++c) {
             const float d = std::fabs(sx[c] * px - jx) + std::fabs(sy[c] * py - jy);
             if (d < best) best = d, bestIx = ix, bestBack = k, bestCombo = c;
+        }
+    }
+    if (stereo_render::WarpActive()) {  // alternating eyes: is this dispatch's camera filed under the other eye?
+        const int o = eye ^ 1;
+        float bo = 1e9f;
+        for (int k2 = 0; k2 < 2; ++k2) {
+            const CamEntry& e = g_ring[o][(g_ringNext[o] + kRing - 1 - k2) % kRing];
+            if (!e.valid) continue;
+            const float px = e.rows[7][2] * 0.5f * (float)w, py = e.rows[8][2] * 0.5f * (float)h;
+            const float sx[4] = {1, -1, 1, -1}, sy[4] = {1, 1, -1, -1};
+            for (int c = 0; c < 4; ++c) bo = std::min(bo, std::fabs(sx[c] * px - jx) + std::fabs(sy[c] * py - jy));
+        }
+        if (best < 0.01f) g_altVote = 0;
+        else if (bo < 0.01f && ++g_altVote > 6) {
+            g_altPhase ^= 1;
+            g_altVote = 0;
+            static std::atomic<long> s_flips{0};
+            LOG("Per-eye motion vectors: alternating eyes - camera eye phase flipped (dispatch eye %d found its camera in the "
+                "other eye's ring; %ld)", eye, ++s_flips);
         }
     }
     if (bestIx < 0) return false;
