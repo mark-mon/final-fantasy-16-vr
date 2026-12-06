@@ -124,18 +124,24 @@ extern "C" void CamCbFinalise(uint8_t* cb, uint8_t* view) {
     if (!stereo_render::NativeActive()) return;
     float lat = 0;
     int eye = EyeOf(cb, &lat);
-    // Fast AER (alternating eyes): the frame being rendered says which eye this is. The lateral-offset classifier
-    // filed both eyes' cameras under eye 0 there (test 350: eye 1's ring stale, its captures got another frame's
-    // camera - near objects split / drawn twice in the rebuilt eye, user Dec 5).
+    // Fast AER (alternating eyes): consecutive passes alternate eyes, so the eye follows the pass serial's parity. The
+    // phase is voted by the lateral-offset classifier (right of the node = right eye) - robust where the classifier
+    // alone filed both eyes under eye 0 (test 350) and where the frame's eye at finalise time is already the next
+    // pass's (test 352: the right eye's camera filed as the left).
     if (stereo_render::WarpActive()) {
-        const int fe = stereo_render::FrameEye();
-        if (fe >= 0) {
-            static std::atomic<long> s_disagree{0};
-            if (eye >= 0 && eye != (fe & 1) && (s_disagree++ % 2000) == 0)
-                LOG("Per-eye motion vectors: lateral offset %.4f m says eye %d, the frame is eye %d (alternating; %ld so far)", lat,
-                    eye, fe & 1, s_disagree.load());
-            eye = fe & 1;
+        static int s_phase = 0, s_vote = 0;
+        static std::atomic<long> s_flips{0};
+        const int par = (int)((camera_hook::PassSerial() + (unsigned long long)s_phase) & 1ull);
+        if (eye >= 0 && std::fabs(lat) >= 0.01f) {
+            s_vote += eye != par ? 1 : -1;
+            if (s_vote < 0) s_vote = 0;
+            if (s_vote > 12) {
+                s_phase ^= 1;
+                s_vote = 0;
+                LOG("Per-eye motion vectors: alternating eyes - camera eye phase flipped (%ld)", ++s_flips);
+            }
         }
+        eye = (int)((camera_hook::PassSerial() + (unsigned long long)s_phase) & 1ull);
     }
     if (eye < 0) return;  // not a stereo eye camera (other views, mono)
     g_lat[eye] = lat;
