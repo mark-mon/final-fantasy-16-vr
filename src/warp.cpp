@@ -131,6 +131,7 @@ std::atomic<bool> g_pairBySerial{false};
 // apart between the eyes in the user's log (Dec 5: eye 0 one behind, eye 1 none) - an eye whose picture is paired
 // with the depth of a different render draws near objects twice when the head moves.
 std::atomic<int> g_forceLag{-2};  // -2: config
+std::atomic<int> g_capSwap{0};    // dev aerswap: a capture is filed under the other eye (eye labels at the upscaler vs present)
 std::atomic<int> g_order{3};  // source order (Rebuild); 3 catches moving things by depth alone (no motion vectors)
 bool g_selfCheck = false;  // lab views 5 / 6 (under g_mutex)
 
@@ -516,7 +517,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     const Eye& held = own ? g_held[dest] : src;
     ID3D12Resource* histTex = own ? histColor : srcColor;
     ID3D12Resource* histDepth = own ? g_heldDepth[dest] : g_depth[source][Cur(source)];
-    const bool stats = g_rcRb && g_rcRbState == 0 && (g_rcRuns % 181) == 1;
+    const bool stats = g_rcRb && g_rcRbState == 0 && (g_rcRuns % 61) == 1;
     ReconConstants c{};
     PutEye4(c.dRight, c.dUp, c.dBack, c.dPos, dst);
     PutEye4(c.sRight, c.sUp, c.sBack, c.sPos, src);
@@ -809,6 +810,8 @@ void DumpNow(int eye) {
 
 void OnUpscalerInputs(ID3D12GraphicsCommandList* cl, const stereo_edge::Inputs& in, int eye) {
     if (!Wanted() || eye < 0 || eye > 1 || !g_dev) return;
+    const int passEye = eye;
+    eye ^= g_capSwap.load() & 1;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!EnsureExtent((UINT)in.w, (UINT)in.h)) return;
     const int slot = (int)(g_capSeq[eye] % kCaps);
@@ -817,7 +820,7 @@ void OnUpscalerInputs(ID3D12GraphicsCommandList* cl, const stereo_edge::Inputs& 
     cap.haveObj = false;
     {   // the object part of this eye's rebuilt vectors (mvfix), when the rebuild ran for this pass
         UINT ow = 0, oh = 0;
-        ID3D12Resource* obj = mvfix::LastObject(eye, &ow, &oh);
+        ID3D12Resource* obj = mvfix::LastObject(passEye, &ow, &oh);
         if (obj && g_obj[eye][slot] && ow == (UINT)in.w && oh == (UINT)in.h) {
             eye_history::Suspend noHistory;  // a same-description copy: not one of the game's history copies
             const auto kSrv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -1215,6 +1218,9 @@ void Poll() {
             cam_prev::RequestTrace(v);
         } else if (!strcmp(cmd, "cbdump")) {
             cam_prev::RequestCbDump(v);
+        } else if (!strcmp(cmd, "aerswap")) {
+            g_capSwap = v;
+            LOG("Fast AER: captures filed under the %s eye", v ? "OTHER" : "same");
         } else if (!strcmp(cmd, "aerlag")) {
             g_forceLag = v;
             LOG("Fast AER: present / capture pairing %d (-1 counted, -2 config)", v);
