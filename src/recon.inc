@@ -317,7 +317,7 @@ groupshared uint gsCount[4];
             }
         }
         if (Opt.y > 0.5 && kind == 0 && seen && !gap) col.rgb = max(col.rgb + LfAt(uv), 0.0);
-        if (Opt.z > 0.5) {   // debug: orange filled from the picture, blue this eye's own last frame, red nothing
+        if (Opt.z > 0.5 && Opt.z < 1.5) {   // debug: orange filled from the picture, blue this eye's own last frame, red nothing
             float3 tint = kind == 1 ? float3(1, 0.45, 0) : kind == 2 ? float3(0.1, 0.4, 1) : kind == 3 ? float3(1, 0, 0) : col.rgb;
             col.rgb = lerp(col.rgb, tint, 0.6);
         }
@@ -374,7 +374,7 @@ bool HiddenInDrawn(float3 w, float2 su) {
     }
     return false;
 }
-float3 Tint(float3 c, float3 t) { return Opt.z > 0.5 ? lerp(c, t, 0.6) : c; }
+float3 Tint(float3 c, float3 t) { return Opt.z > 0.5 && Opt.z < 1.5 ? lerp(c, t, 0.6) : c; }
 [numthreads(16, 8, 1)] void seamfix(uint3 t : SV_DispatchThreadID) {
     if (t.x >= (uint)OutSz.x || t.y >= (uint)OutSz.y) return;
     float2 uv = (t.xy + 0.5) * OutSz.zw;
@@ -509,6 +509,15 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
             float kv = Trw.z > 0.0 ? saturate(1.0 - vel / Trw.z) : 1.0;
             o = lerp(c.rgb, max(FromYcc(m + v), 0.0), Trw.x * kv);
         }
+    }
+    if (Opt.z > 1.5) {   // debug 2: the drawn eye's picture (not moved) with its depth in red: do they line up?
+        float2 uv2 = (p + 0.5) * OutSz.zw;
+        int2 k2 = min(int2(uv2 * KeySz.xy), int2(KeySz.xy) - 1);
+        float w2 = WAt(k2);
+        float3 sc = Scene.SampleLevel(Bilinear, uv2, 0).rgb;
+        float lum = dot(sc, float3(0.3, 0.5, 0.2));
+        o = float3(saturate((w2 - 0.25) * 1.5), lum, lum);
+        if (Opt.z > 2.5) o = float3(frac(1.0 / max(w2, 1e-6)), lum, 0);   // debug 3: depth in 1 m bands
     }
     Out[p] = float4(o, 1.0);
 }

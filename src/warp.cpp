@@ -539,7 +539,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     const int dbg = g_rcDebug.load();
     c.opt[0] = own ? 1.f : 0.f;
     c.opt[1] = cfg.aerLfMatch && own ? 1.f : 0.f;
-    c.opt[2] = (dbg < 0 ? cfg.aerDebug : dbg > 0) ? 1.f : 0.f;
+    c.opt[2] = dbg < 0 ? (cfg.aerDebug ? 1.f : 0.f) : (float)dbg;  // dev 2 / 3: depth over the picture
     c.opt[3] = ws;
     c.trw[0] = cfg.aerSmoothing;
     c.trw[1] = 1.5f;
