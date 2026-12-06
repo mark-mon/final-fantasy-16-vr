@@ -123,7 +123,20 @@ extern "C" void CamCbFinalise(uint8_t* cb, uint8_t* view) {
     ++g_calls;
     if (!stereo_render::NativeActive()) return;
     float lat = 0;
-    const int eye = EyeOf(cb, &lat);
+    int eye = EyeOf(cb, &lat);
+    // Fast AER (alternating eyes): the frame being rendered says which eye this is. The lateral-offset classifier
+    // filed both eyes' cameras under eye 0 there (test 350: eye 1's ring stale, its captures got another frame's
+    // camera - near objects split / drawn twice in the rebuilt eye, user Dec 5).
+    if (stereo_render::WarpActive()) {
+        const int fe = stereo_render::FrameEye();
+        if (fe >= 0) {
+            static std::atomic<long> s_disagree{0};
+            if (eye >= 0 && eye != (fe & 1) && (s_disagree++ % 2000) == 0)
+                LOG("Per-eye motion vectors: lateral offset %.4f m says eye %d, the frame is eye %d (alternating; %ld so far)", lat,
+                    eye, fe & 1, s_disagree.load());
+            eye = fe & 1;
+        }
+    }
     if (eye < 0) return;  // not a stereo eye camera (other views, mono)
     g_lat[eye] = lat;
     if (!memcmp(cb, cb + kParam, kParam)) return;  // the view runs without history (previous == current)
