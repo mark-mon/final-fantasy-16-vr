@@ -13,6 +13,8 @@
 //   resolve  every pixel of the other eye (output size): the drawn picture, sharp (Catmull-Rom, clamped), at the place
 //            its key says; gaps (what the drawn eye cannot see) from this eye's own last real frame, found with its own
 //            depth (fixed-point search) and accepted only behind the occluder; what is left from the background side
+//   seamfix  seamless infill edges (Seamless_Infill_Edges.pdf, its own pass): thin-object strips and the seen pixels
+//            beside a hole, from this eye's own last real frame or the same surface a band away
 //   tres     smoothing toward this eye's last real frame (neighbourhood clip, weight falling with motion)
 // Distances are view depth along the camera axis (game units). Tangents: left, right, up, down.
 static const char kReconHlsl[] = R"(
@@ -27,6 +29,7 @@ cbuffer R : register(b0) {
     float4 Opt;     // x history usable, y low-frequency match on, z debug tint, w game units per metre
     float4 Trw;     // x smoothing weight, y clip gamma, z motion (px) at which it is gone, w on
     float4 Misc;    // x footprint, y statistics this frame, z lf map w, w lf map h
+    float4 Seam;    // x seamless infill edges on, y step-away band (key cells)
 };
 Texture2D<float4> Scene : register(t0);      // the drawn eye (output size)
 Texture2D<float4> History : register(t1);    // this eye's last real frame (output size)
@@ -327,6 +330,107 @@ groupshared uint gsCount[4];
     }
     GroupMemoryBarrierWithGroupSync();
     if (Misc.y > 0.5 && gi < 4 && gsCount[gi]) { uint o; Counters.InterlockedAdd(gi * 4, gsCount[gi], o); }
+}
+
+)"  // next literal (MSVC 16 KB limit)
+R"(
+// ---------------------------------------------------------------- seamfix
+// Seamless infill edges (GOTGVR 0.7.40 - 0.7.55, Seamless_Infill_Edges.pdf), a pass of its own after the resolve (the
+// resolve keeps its size). Every pixel reads its key cell and its 4 neighbours and leaves unless it is
+//  (a) a narrow hole the crack test calls a crack, but the drawn eye did NOT see that surface there (a thin object - a
+//      strand, a pole, a finger - hid it): the resolve copied the drawn picture, i.e. the object, a second thin copy.
+//      Replaced by this eye's own last real frame behind it, else the surface's own colours from both sides.
+//  (b) a seen pixel beside a hole (any of 4 sides): it carries the drawn eye's edge mix (anti-aliasing, the upscaler's
+//      edge) - a thin outline along the infill. Replaced by this eye's own last real frame (same surface, 5 %), else
+//      the same surface a band further away from the hole in the drawn picture (motion: the history does not line up).
+// A crack: the nearest filled cells either side at most 6 cells apart in total, at nearly the same distance.
+bool CrackAt(int2 kp, out uint km, out int fl, out int fr, out float dl, out float dr) {
+    km = NONE; fl = 0; fr = 0; dl = 0; dr = 0;
+    uint kl = NONE, kr = NONE;
+    [unroll] for (int i = 1; i <= 5; i++) {
+        if (kl == NONE) { uint k = NearAt(kp - int2(i, 0)); if (k != NONE) { kl = k; fl = i; } }
+        if (kr == NONE) { uint k = NearAt(kp + int2(i, 0)); if (k != NONE) { kr = k; fr = i; } }
+    }
+    if (kl == NONE || kr == NONE || fl + fr > 6) return false;
+    dl = asfloat(kl); dr = asfloat(kr);
+    if (abs(dl - dr) > 0.03 * min(dl, dr)) return false;
+    km = min(kl, kr);
+    return true;
+}
+// Did something at least 15 % nearer hide this point from the drawn eye? (3 drawn-depth taps across: a strand thinner
+// than a depth texel, the upscaler's jitter)
+bool HiddenInDrawn(float3 w, float2 su) {
+    float3 e = ToEye(w, sRight, sUp, sBack, sPos);
+    float zp = -e.z;
+    if (zp <= 1e-6 || zp >= 1e29) return false;
+    int2 q = min(int2(su * KeySz.xy), int2(KeySz.xy) - 1);
+    [unroll] for (int i = -1; i <= 1; i++) {
+        float zb = ZOf(SrcDepth.Load(int3(clamp(q + int2(i, 0), int2(0, 0), int2(KeySz.xy) - 1), 0)), Nz.x);
+        if (zb <= zp * 0.85) return true;
+    }
+    return false;
+}
+float3 Tint(float3 c, float3 t) { return Opt.z > 0.5 ? lerp(c, t, 0.6) : c; }
+[numthreads(16, 8, 1)] void seamfix(uint3 t : SV_DispatchThreadID) {
+    if (t.x >= (uint)OutSz.x || t.y >= (uint)OutSz.y) return;
+    float2 uv = (t.xy + 0.5) * OutSz.zw;
+    int2 kp = min(int2(uv * KeySz.xy), int2(KeySz.xy) - 1);
+    uint key = NearAt(kp);
+    uint kL = NearAt(kp - int2(1, 0)), kR = NearAt(kp + int2(1, 0)), kU = NearAt(kp - int2(0, 1)), kD = NearAt(kp + int2(0, 1));
+    bool hole = key == NONE;
+    if (!hole && kL != NONE && kR != NONE && kU != NONE && kD != NONE) return;   // 95 - 99 % of the pixels leave here
+    float3 col = 0; float z = 0;
+    if (hole) {
+        uint km; int fl, fr; float dl, dr;
+        if (!CrackAt(kp, km, fl, fr, dl, dr)) return;
+        float dist = asfloat(km);
+        float3 w = DestPoint(uv, dist);
+        float2 su;
+        if (!DrawnUvW(w, su) || !Inside(su) || !HiddenInDrawn(w, su)) return;   // a real crack: the resolve was right
+        float2 hu; float hw;
+        if (Opt.x > 0.5 && HistFind(uv, dist, hu, hw) && hw >= dist * 0.85) { col = Tint(SharpOf(History, hu).rgb, float3(0.1, 0.4, 1)); z = hw; }
+        else {   // the hidden strip's colour without real pixels: the surface's own colours from both sides, across
+            float2 sl, sr;
+            bool okL = DrawnUv((float2(kp - int2(fl, 0)) + 0.5) * KeySz.zw, dl, sl), okR = DrawnUv((float2(kp + int2(fr, 0)) + 0.5) * KeySz.zw, dr, sr);
+            if (!okL && !okR) return;
+            float3 cl = okL ? SharpOf(Scene, sl).rgb : SharpOf(Scene, sr).rgb, cr = okR ? SharpOf(Scene, sr).rgb : cl;
+            col = lerp(cl, cr, (float)fl / (float)max(fl + fr, 1));
+            if (Opt.y > 0.5) col = max(col + LfAt(uv), 0.0);
+            col = Tint(col, float3(1, 0.45, 0)); z = dist;
+        }
+    } else {
+        float dist = asfloat(key);
+        float2 hu; float hw; bool done = false;
+        if (Opt.x > 0.5 && HistFind(uv, dist, hu, hw) && abs(hw - dist) <= 0.05 * dist) {
+            col = Tint(SharpOf(History, hu).rgb, float3(0.1, 0.4, 1)); z = hw; done = true;
+        }
+        // motion (the history does not line up at a moving silhouette): the same surface a band further AWAY from the
+        // hole, at this pixel's own sub-cell place, out of the drawn eye's edge mix. Band Seam.y cells (4 with an
+        // upscaler's jittered, smaller depth). Stops at another surface; skips cells that border a hole themselves.
+        int2 away = int2((kL == NONE ? 1 : 0) - (kR == NONE ? 1 : 0), (kU == NONE ? 1 : 0) - (kD == NONE ? 1 : 0));
+        if (!done && (away.x != 0 || away.y != 0)) {
+            int band = max(1, (int)(Seam.y + 0.5));
+            bool blocked = false;
+            [unroll] for (int s = 1; s <= 4; s++) {
+                if (done || blocked) continue;
+                int2 q = kp + away * s;
+                uint kq = NearAt(q);
+                if (kq == NONE || abs(asfloat(kq) - dist) > 0.03 * dist) { blocked = true; continue; }
+                if (s < band) continue;
+                if (NearAt(q + int2(1, 0)) == NONE || NearAt(q - int2(1, 0)) == NONE || NearAt(q + int2(0, 1)) == NONE ||
+                    NearAt(q - int2(0, 1)) == NONE) continue;
+                float2 sq;
+                if (DrawnUv(uv + float2(away * s) * KeySz.zw, asfloat(kq), sq)) {
+                    col = SharpOf(Scene, sq).rgb;
+                    if (Opt.y > 0.5) col = max(col + LfAt(uv), 0.0);
+                    col = Tint(col, float3(0.75, 0.2, 1)); z = dist; done = true;
+                }
+            }
+        }
+        if (!done) return;
+    }
+    Rec[t.xy] = float4(col, 1.0);
+    ZOut[t.xy] = z;
 }
 
 // ---------------------------------------------------------------- tres

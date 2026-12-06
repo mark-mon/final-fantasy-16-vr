@@ -156,6 +156,9 @@ void Register() {
     o.AddBool("Game", "DisableCinematicEffects", "Disable cinematic effects", &c.disableCinematicEffects,
               "Cutscene vignette, film grain and chromatic aberration.").needsRestart = true;
     o.AddBool("Game", "VerboseLog", "Verbose log", &c.verboseLog, "More detail in ff16vr.log.");
+    o.AddBool("VR", "AerSeamless", "Fast AER seamless edges", &c.aerSeamless,
+              "Fast AER: no thin outline where the filled-in areas meet the picture, no second copy of thin things "
+              "(hair, poles). Its own small pass.");
     o.AddBool("Game", "AerDebug", "Debug: Fast AER gap colours", &c.aerDebug,
               "Fast AER: tint the rebuilt eye's gaps - blue from that eye's own last frame, orange filled from the "
               "picture, red nothing.");

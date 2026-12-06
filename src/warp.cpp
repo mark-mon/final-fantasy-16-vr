@@ -328,11 +328,11 @@ struct ReconConstants {
     float sRight[4], sUp[4], sBack[4], sPos[4];
     float hRight[4], hUp[4], hBack[4], hPos[4];
     float dTan[4], sTan[4], hTan[4];
-    float keySz[4], outSz[4], nz[4], opt[4], trw[4], misc[4];
+    float keySz[4], outSz[4], nz[4], opt[4], trw[4], misc[4], seam[4];
 };
-static_assert(sizeof(ReconConstants) == 21 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
+static_assert(sizeof(ReconConstants) == 22 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
 ID3D12RootSignature* g_rcRoot = nullptr;
-enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcTres, kRcPasses };
+enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
 ID3D12PipelineState* g_rcPso[kRcPasses] = {};
 ID3D12DescriptorHeap* g_rcHeap = nullptr;
 constexpr UINT kRcSrv = 9, kRcUav = 7, kRcTable = kRcSrv + kRcUav;
@@ -386,7 +386,7 @@ bool ReconPipelines() {
         LOG("Fast AER: root signature failed%s%s", err ? ": " : "", err ? (const char*)err->GetBufferPointer() : "");
         return false;
     }
-    const char* entries[kRcPasses] = {"kclear", "forward", "lfmatch", "lfblur", "resolve", "tres"};
+    const char* entries[kRcPasses] = {"kclear", "forward", "lfmatch", "lfblur", "resolve", "seamfix", "tres"};
     for (int i = 0; i < kRcPasses; ++i) {
         ID3DBlob *cs = nullptr, *e = nullptr;
         if (FAILED(compile(kReconHlsl, sizeof(kReconHlsl) - 1, "ff16vr_recon", nullptr, nullptr, entries[i], "cs_5_0",
@@ -539,6 +539,11 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     c.misc[1] = stats ? 1.f : 0.f;
     c.misc[2] = (float)g_rcLw;
     c.misc[3] = (float)g_rcLh;
+    // seamless infill edges: the step-away band is 4 key cells when the depth comes smaller than the picture (an
+    // upscaler's jittered render size), 2 at full size (the game's TAA jitters too)
+    const bool seam = cfg.aerSeamless;
+    c.seam[0] = seam ? 1.f : 0.f;
+    c.seam[1] = g_w < g_rcOutW ? 4.f : 2.f;
     ReconDescriptors(source, srcColor, histTex, histDepth, source);
 
     const auto kPs = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kNps = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -582,6 +587,12 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     Barrier(l, g_rcZ, kNps, kUavS);
     l->SetPipelineState(g_rcPso[kRcResolve]);
     l->Dispatch((UINT)((g_rcOutW + 15) / 16), (g_rcOutH + 7) / 8, 1);
+    if (seam) {  // its own pass (the resolve keeps its size); overwrites only the few pixels it fixes
+        uavBarrier(g_rcRec);
+        uavBarrier(g_rcZ);
+        l->SetPipelineState(g_rcPso[kRcSeam]);
+        l->Dispatch((UINT)((g_rcOutW + 15) / 16), (g_rcOutH + 7) / 8, 1);
+    }
     Barrier(l, g_rcRec, kUavS, kNps);
     Barrier(l, g_rcZ, kUavS, kNps);
     Barrier(l, g_map, kNps, kUavS);
@@ -599,9 +610,9 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
         g_rcRbEye = dest;
     }
     if (++g_rcRuns == 1)
-        LOG("Fast AER: first rebuild (eye %d from eye %d, %s; key %u x %u, out %llu x %u, near %.3f, limit %.3f, tan %.3f %.3f)", dest,
+        LOG("Fast AER: first rebuild (eye %d from eye %d, %s; key %u x %u, out %llu x %u, near %.3f, limit %.3f, tan %.3f %.3f; seamless edges %s, band %.0f)", dest,
             source, own ? "own last frame available" : "drawn eye only", g_w, g_h, (unsigned long long)g_rcOutW, g_rcOutH, src.nearZ,
-            c.nz[2], src.tan[1], src.tan[2]);
+            c.nz[2], src.tan[1], src.tan[2], seam ? "on" : "off", c.seam[1]);
 }
 
 // Lab dump (trigger "dump 1"): the drawn eye's depth and motion vectors and its camera constants, written to the game
@@ -1183,6 +1194,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aersmooth")) {
             vr::g_config.aerSmoothing = 0.01f * (float)v;
             LOG("Fast AER: smoothing %.2f", vr::g_config.aerSmoothing);
+        } else if (!strcmp(cmd, "aerseam")) {
+            vr::g_config.aerSeamless = v != 0;
+            LOG("Fast AER: seamless infill edges %d", v);
         } else if (!strcmp(cmd, "aerlf")) {
             vr::g_config.aerLfMatch = v != 0;
             LOG("Fast AER: low-frequency match %d", v);
