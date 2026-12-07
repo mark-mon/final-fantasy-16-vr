@@ -341,7 +341,7 @@ struct ReconConstants {
 };
 static_assert(sizeof(ReconConstants) == 24 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
 ID3D12RootSignature* g_rcRoot = nullptr;
-std::atomic<float> g_rcClip{1.5f};  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
+std::atomic<float> g_rcClip{10.f};  // run 376: wide (history of the same still surface kept whole; edge taps on above 2.5)  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
 ID3D12PipelineState* g_rcPso[kRcPasses] = {};
 ID3D12DescriptorHeap* g_rcHeap = nullptr;

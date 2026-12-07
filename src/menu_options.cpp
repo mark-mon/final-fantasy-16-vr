@@ -54,7 +54,7 @@ void Register() {
                              "rendered separately (about 2x GPU).",
                              [] { ApplyMode(); });
     mode.choiceLabels = {"Flat screen", "Mono (head-tracked)", "Stereo Rebuild", "Native stereo"};
-    o.AddFloat("VR", "AerSmoothingV2", "Stereo Rebuild smoothing", &c.aerSmoothing, 0.f, 0.95f, 0.05f, 2,
+    o.AddFloat("VR", "AerSmoothingV3", "Stereo Rebuild smoothing", &c.aerSmoothing, 0.f, 1.f, 0.05f, 2,
                "Stereo Rebuild: how much the rebuilt eye leans on its own last real frame where nothing moves "
                "(less shimmer between the eyes). 0 = off.");
     o.AddFloat("VR", "RenderScale", "Render resolution", &c.renderScale, 0.f, 2.f, 0.05f, 2,
