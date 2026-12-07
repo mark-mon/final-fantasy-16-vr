@@ -539,9 +539,10 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
             }
             float kv = Trw.z > 0.0 ? saturate(1.0 - vel / Trw.z) : 1.0;
             o = lerp(c.rgb, max(FromYcc(m + v), 0.0), Trw.x * kv);
-        }
+            if (Opt.z > 3.5) o = float3(0, kv, mx > 1.0 ? 1.0 : 0.0);   // debug 4: green = used, blue = clipped
+        } else if (Opt.z > 3.5) o = float3(1, 0, 0);                    // debug 4: red = history rejected (depth / view)
     }
-    if (Opt.z > 1.5) {   // debug 2: the drawn eye's picture (not moved) with its depth in red: do they line up?
+    if (Opt.z > 1.5 && Opt.z < 3.5) {   // debug 2: the drawn eye's picture (not moved) with its depth in red: do they line up?
         float2 uv2 = (p + 0.5) * OutSz.zw;
         int2 k2 = min(int2(uv2 * KeySz.xy), int2(KeySz.xy) - 1);
         float w2 = WAt(k2);
