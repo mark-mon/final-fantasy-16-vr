@@ -341,6 +341,7 @@ struct ReconConstants {
 };
 static_assert(sizeof(ReconConstants) == 24 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
 ID3D12RootSignature* g_rcRoot = nullptr;
+std::atomic<float> g_rcClip{1.5f};  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
 ID3D12PipelineState* g_rcPso[kRcPasses] = {};
 ID3D12DescriptorHeap* g_rcHeap = nullptr;
@@ -542,7 +543,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     c.opt[2] = dbg < 0 ? (cfg.aerDebug ? 1.f : 0.f) : (float)dbg;  // dev 2 / 3: depth over the picture
     c.opt[3] = ws;
     c.trw[0] = cfg.aerSmoothing;
-    c.trw[1] = 1.5f;
+    c.trw[1] = g_rcClip.load();
     c.trw[2] = 3.f;
     c.trw[3] = cfg.aerSmoothing > 0.01f && own ? 1.f : 0.f;
     c.misc[0] = 0.3f;
@@ -1284,6 +1285,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aersmooth")) {
             vr::g_config.aerSmoothing = 0.01f * (float)v;
             LOG("Fast AER: smoothing %.2f", vr::g_config.aerSmoothing);
+        } else if (!strcmp(cmd, "aerclip")) {
+            g_rcClip = 0.01f * (float)v;
+            LOG("Fast AER: smoothing clip %.2f", g_rcClip.load());
         } else if (!strcmp(cmd, "aeredge")) {
             vr::g_config.aerEdgeGuard = v != 0;
             LOG("Fast AER: edge guard %d", v);

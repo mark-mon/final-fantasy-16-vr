@@ -223,23 +223,39 @@ bool HistFind(float2 uv, float z, out float2 hu, out float hw) {
 [numthreads(8, 8, 1)] void lfmatch(uint3 t : SV_DispatchThreadID) {
     if (t.x >= (uint)Misc.z || t.y >= (uint)Misc.w) return;
     float3 acc = 0; float n = 0;
-    [loop] for (int s = 0; s < 4; s++) {
-        float2 uv = (float2(t.xy * 16u) + float2((s & 1) * 8 + 4, (s >> 1) * 8 + 4)) * OutSz.zw;
+    // 16 samples per cell (run 374: 4 were too few - one wrong sample coloured 48 px). Not taken: a surface beside a
+    // depth edge (the two eyes' edges differ - the old clamp let a character's edge tint the wall behind it: the
+    // user's see-through ghost), a thing that moves by itself (its last real frame is elsewhere), a difference
+    // larger than a share of the pixel's own brightness (a highlight or a light change, not the eye's look).
+    [loop] for (int s = 0; s < 16; s++) {
+        float2 uv = (float2(t.xy * 16u) + float2((s & 3) * 4 + 2, (s >> 2) * 4 + 2)) * OutSz.zw;
         if (any(uv >= 1.0)) continue;
-        uint key = NearAt(min(int2(uv * KeySz.xy), int2(KeySz.xy) - 1));
+        int2 kp = min(int2(uv * KeySz.xy), int2(KeySz.xy) - 1);
+        uint key = NearAt(kp);
         if (key == NONE) continue;
         float dist = asfloat(key);
         if (dist >= 1e29) continue;
+        bool edge = false;
+        [unroll] for (int e = 0; e < 4; e++) {
+            uint kn = NearAt(clamp(kp + (e == 0 ? int2(2, 0) : e == 1 ? int2(-2, 0) : e == 2 ? int2(0, 2) : int2(0, -2)),
+                                   int2(0, 0), int2(KeySz.xy) - 1));
+            if (kn == NONE || abs(asfloat(kn) - dist) > 0.03 * dist) edge = true;
+        }
+        if (edge) continue;
         float2 su; if (!DrawnUv(uv, dist, su)) continue;
+        if (Mov.z > 0.5) {
+            float2 m = ObjIn.Load(int3(min(int2(su * KeySz.xy), int2(KeySz.xy) - 1), 0)) * Mov.xy * OutSz.xy;
+            if (dot(m, m) > 0.25) continue;
+        }
         float2 hu; float hw;
         if (!HistFind(uv, dist, hu, hw) || abs(hw - dist) > 0.02 * dist) continue;   // the same surface in both
-        float3 d = History.SampleLevel(Bilinear, hu, 0).rgb - Scene.SampleLevel(Bilinear, su, 0).rgb;
-        // close up the eyes see a surface from directions far apart (highlights, sheen): a larger clamp there
-        float dm = dist / max(Opt.w, 1e-6);
-        float lim = lerp(0.12, 0.6, saturate((1.5 - dm) / 1.2));
-        acc += clamp(d, -lim, lim); n += 1.0;
+        float3 hc = History.SampleLevel(Bilinear, hu, 0).rgb, sc = Scene.SampleLevel(Bilinear, su, 0).rgb;
+        float3 d = hc - sc;
+        float lim = 0.02 + 0.35 * max(max(hc.r, max(hc.g, hc.b)), max(sc.r, max(sc.g, sc.b)));
+        if (any(abs(d) > lim)) continue;
+        acc += d; n += 1.0;
     }
-    LfRaw[t.xy] = float4(n > 0.0 ? acc / n : 0.0, n / 4.0);
+    LfRaw[t.xy] = float4(n > 0.0 ? acc / n : 0.0, saturate(n / 6.0));
 }
 [numthreads(8, 8, 1)] void lfblur(uint3 t : SV_DispatchThreadID) {
     uint lw = (uint)Misc.z, lh = (uint)Misc.w;
