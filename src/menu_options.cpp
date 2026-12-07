@@ -160,6 +160,8 @@ void Register() {
     o.AddBool("VR", "AerSeamless", "Stereo Rebuild seamless edges", &c.aerSeamless,
               "Stereo Rebuild: no thin outline where the filled-in areas meet the picture, no second copy of thin things "
               "(hair, poles). Its own small pass.");
+    o.AddBool("VR", "AerEdgeGuard", "Stereo Rebuild edge guard", &c.aerEdgeGuard,
+              "Stereo Rebuild: no second, offset copy of thin near things (a sword, a post, an outline) in the rebuilt eye.");
     static std::string s_aerJit;
     s_aerJit = c.aerJitterFix == 1 ? "1" : c.aerJitterFix == 2 ? "2" : "Off";
     auto& aj = o.AddChoice("Game", "DlssFastAerJitterFix", "Debug: DLSS Stereo Rebuild jitter fix", &s_aerJit, {"Off", "1", "2"},

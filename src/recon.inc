@@ -316,6 +316,37 @@ groupshared uint gsCount[4];
                 col = float4(SharpOf(History, hu).rgb, 1.0); kind = 2; zOut = hw;
             }
         }
+        if (Seam.z > 0.5 && kind == 0 && seen && !gap) {
+            // Edge guard (run 365, the user's doubled sword): the colour image is up to 3x finer than the depth, so beside a
+            // depth edge the picture's colour can belong to the other surface (the upscaler's edge reaches into the
+            // neighbouring depth texel). Moved with this pixel's depth it becomes a second thin copy of the near object,
+            // offset by the depth difference - every other frame. Near an edge in the drawn eye's depth: this eye's own
+            // last real frame of the same surface, else the drawn picture a texel further from the other surface.
+            float2 sk = su * KeySz.xy - Jit.xy;
+            int2 q = clamp(int2(floor(sk)), int2(1, 1), int2(KeySz.xy) - 2);
+            float wMe = 1.0 / max(dist, 1e-6);
+            float wq[9];
+            [unroll] for (int n = 0; n < 9; n++) wq[n] = WAt(q + int2(n % 3 - 1, n / 3 - 1));
+            bool edge = abs(wq[4] - wMe) > 0.04 * wMe;
+            float2 away = 0;
+            [unroll] for (int a = 0; a < 4; a++) {   // axis pairs (n, 8 - n): a plane has no second difference
+                float wa = wq[a], wb = wq[8 - a];
+                if (abs(wa + wb - 2.0 * wq[4]) > 0.06 * wq[4]) edge = true;
+                float2 oa = float2(a % 3 - 1, a / 3 - 1);
+                away -= oa * (abs(wa - wMe) - abs(wb - wMe));   // towards the side that is this pixel's surface
+            }
+            if (edge) {
+                float2 hu; float hw;
+                if (Opt.x > 0.5 && HistFind(uv, dist, hu, hw) && abs(hw - dist) <= 0.03 * dist) {
+                    col = float4(SharpOf(History, hu).rgb, 1.0);
+                } else if (dot(away, away) > 1e-12) {
+                    float2 su2 = su + normalize(away) * KeySz.zw;
+                    int2 q2 = clamp(int2(floor(su2 * KeySz.xy - Jit.xy)), int2(0, 0), int2(KeySz.xy) - 1);
+                    if (Inside(su2) && abs(WAt(q2) - wMe) <= 0.04 * wMe) col = Scene.SampleLevel(Bilinear, su2, 0);
+                }
+                if (Opt.z > 0.5 && Opt.z < 1.5) col.rgb = lerp(col.rgb, float3(1, 0, 1), 0.5);   // debug: magenta
+            }
+        }
         if (Opt.y > 0.5 && kind == 0 && seen && !gap) col.rgb = max(col.rgb + LfAt(uv), 0.0);
         if (Opt.z > 0.5 && Opt.z < 1.5) {   // debug: orange filled from the picture, blue this eye's own last frame, red nothing
             float3 tint = kind == 1 ? float3(1, 0.45, 0) : kind == 2 ? float3(0.1, 0.4, 1) : kind == 3 ? float3(1, 0, 0) : col.rgb;

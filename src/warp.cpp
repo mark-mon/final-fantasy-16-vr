@@ -554,6 +554,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     const bool seam = cfg.aerSeamless;
     c.seam[0] = seam ? 1.f : 0.f;
     c.seam[1] = g_w < g_rcOutW ? 4.f : 2.f;
+    c.seam[2] = cfg.aerEdgeGuard ? 1.f : 0.f;
     // debug "DLSS Fast AER jitter fix": the depth was rasterised on the upscaler's jittered grid; read it there.
     // 1 / 2 = the two possible signs of the jitter offset (render pixels), 0 = off (texel centres)
     const float js = cfg.aerJitterFix == 1 ? 1.f : cfg.aerJitterFix == 2 ? -1.f : 0.f;
@@ -1283,6 +1284,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aersmooth")) {
             vr::g_config.aerSmoothing = 0.01f * (float)v;
             LOG("Fast AER: smoothing %.2f", vr::g_config.aerSmoothing);
+        } else if (!strcmp(cmd, "aeredge")) {
+            vr::g_config.aerEdgeGuard = v != 0;
+            LOG("Fast AER: edge guard %d", v);
         } else if (!strcmp(cmd, "aerseam")) {
             vr::g_config.aerSeamless = v != 0;
             LOG("Fast AER: seamless infill edges %d", v);

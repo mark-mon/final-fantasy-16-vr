@@ -72,6 +72,7 @@ struct Config {
                                  // rebuilt eye's error 5.0 with it, 2.8 without, and a see-through ghost of characters
     float aerNearLimit = 0.35f;  // close-object limit, metres (0 off)
     bool aerSeamless = true;
+    bool aerEdgeGuard = true;    // AerEdgeGuard: no second copy of thin near objects (colour finer than depth, run 365)
     int aerPairLag = 0;          // Fast AER: present paired with the eye's latest capture (0), one older (1), counted (-1)
     int aerJitterFix = 0;        // debug: depth read on the upscaler's jittered grid (0 off, 1 / 2 the two signs)     // seamless infill edges (thin-object strips, the seen pixels beside a hole)
     bool aerDebug = false;       // tint: orange gaps filled from the picture, blue the eye's own last frame, red nothing
