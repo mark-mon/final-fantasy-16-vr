@@ -505,6 +505,7 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
         float2 pp = hu * OutSz.xy - 0.5;
         int2 b = int2(floor(pp)); float2 f = pp - b;
         ok = ok && b.x >= 1 && b.y >= 1 && b.x + 2 < sz.x && b.y + 2 < sz.y;
+        bool edgeTap = false; float3 hEdge = 0;
         if (ok) {   // the surface there was this one (not a moved / uncovered one)
             // ALL four history depth texels must be this surface (any one let a silhouette mix the background
             // into a moving character: a see-through ghost in the rebuilt eye, user video Dec 5)
@@ -516,6 +517,22 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
                 if ((ex > 1e5 && zp > 1e5) || abs(zp - ex) <= 0.03 * ex) same++;
             }
             ok = same == 4;
+            if (!ok && same > 0 && Trw.y > 2.5) {
+                // at an edge (run 375: the rest of the real / rebuilt flip): the history's own pixels of THIS surface
+                // only - the output pixels around the landing point whose depth texel is this surface, bilinear
+                // weights renormalised (no mix with the other side of the edge)
+                float wsum = 0;
+                [unroll] for (int j = 0; j < 4; j++) {
+                    int2 o = b + int2(j & 1, j >> 1);
+                    float2 ou = (o + 0.5) * OutSz.zw;
+                    int2 q = clamp(int2(floor(ou * KeySz.xy - Jit.zw)), int2(0, 0), int2(KeySz.xy) - 1);
+                    float zp = ZOf(HistDepth.Load(int3(q, 0)), Nz.y);
+                    if (!((ex > 1e5 && zp > 1e5) || abs(zp - ex) <= 0.03 * ex)) continue;
+                    float w = ((j & 1) ? f.x : 1.0 - f.x) * ((j >> 1) ? f.y : 1.0 - f.y) + 1e-4;
+                    hEdge += History.Load(int3(o, 0)).rgb * w; wsum += w;
+                }
+                if (wsum > 0) { hEdge /= wsum; edgeTap = true; ok = true; }
+            }
         }
         if (ok) {
             float4 wx = Cr4(f.x), wy = Cr4(f.y); float3 acc = 0, lo = 1e9, hi = -1e9;
@@ -527,7 +544,7 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
                 }
                 acc += r * wy[j];
             }
-            float3 h = clamp(acc, lo, hi);
+            float3 h = edgeTap ? hEdge : clamp(acc, lo, hi);
             float3 m = 0, m2 = 0;
             [unroll] for (int j2 = -1; j2 <= 1; j2++) [unroll] for (int i2 = -1; i2 <= 1; i2++) {
                 float3 y = ToYcc(RecIn.Load(int3(clamp(p + int2(i2, j2), int2(0, 0), sz - 1), 0)).rgb); m += y; m2 += y * y;
