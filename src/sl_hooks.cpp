@@ -485,6 +485,13 @@ SlResult Hk_Free(Feature f, const SlViewport& vp) {
 uint8_t g_optCopy[128];
 const void* WithPreset(const void* options) {
     const int preset = vr::g_config.dlssPreset;
+    const int devMode = vr::g_config.devDlssMode;   // test PC: the user's DLSS mode (4 = Ultra Performance)
+    if (options && !preset && devMode >= 0) {
+        memcpy(g_optCopy, options, 88);
+        memcpy(g_optCopy + 32, &devMode, 4);
+        reinterpret_cast<SlBase*>(g_optCopy)->next = nullptr;
+        return g_optCopy;
+    }
     if (!options || !preset) return options;
     const size_t ver = *reinterpret_cast<const size_t*>(static_cast<const uint8_t*>(options) + 24);
     static size_t s_loggedVer = ~0ull;
@@ -495,6 +502,7 @@ const void* WithPreset(const void* options) {
     if (ver < 1) return options;
     memcpy(g_optCopy, options, 88);
     for (int off = 60; off <= 80; off += 4) memcpy(g_optCopy + off, &preset, 4);
+    if (devMode >= 0) memcpy(g_optCopy + 32, &devMode, 4);
     reinterpret_cast<SlBase*>(g_optCopy)->next = nullptr;  // our copy carries no chained structs
     return g_optCopy;
 }
@@ -542,7 +550,16 @@ using DLSSGetOptimal_t = SlResult (*)(const void* options, void* settings);
 DLSSGetOptimal_t o_DLSSGetOptimal = nullptr;
 // DLSSOptimalSettings (sl_dlss.h): base 32, optimalRenderWidth 32, optimalRenderHeight 36, optimalSharpness 40,
 // renderWidthMin 44, renderHeightMin 48, renderWidthMax 52, renderHeightMax 56 - the dynamic-resolution range.
-SlResult Hk_DLSSGetOptimal(const void* options, void* settings) {
+SlResult Hk_DLSSGetOptimal(const void* options_, void* settings) {
+    const void* options = options_;
+    uint8_t devCopy[88];
+    if (options_ && vr::g_config.devDlssMode >= 0) {  // test PC: the user's DLSS mode
+        memcpy(devCopy, options_, sizeof(devCopy));
+        const int m = vr::g_config.devDlssMode;
+        memcpy(devCopy + 32, &m, 4);
+        reinterpret_cast<SlBase*>(devCopy)->next = nullptr;
+        options = devCopy;
+    }
     SlResult r = o_DLSSGetOptimal(options, settings);
     if (options && settings) {
         const auto* o = static_cast<const uint8_t*>(options);

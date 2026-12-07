@@ -233,6 +233,7 @@ void LoadConfig() {
         else if (key == "devcapture") c.devCapture = ParseBool(val);
         else if (key == "devnodlss") c.devNoDlss = ParseBool(val);
         else if (key == "disabledynamicresolution") c.disableDynamicResolution = ParseBool(val);
+        else if (key == "devdlssmode") c.devDlssMode = atoi(val.c_str());
         else if (key == "devheadsway") sscanf_s(val.c_str(), "%f,%f,%f", &c.devHeadSwayM, &c.devHeadSwayDeg, &c.devHeadSwayPeriod);
         else if (key == "cinematictheater") c.cinematicTheater = ParseBool(val);
         else if (key == "warpobjects") c.warpObjects = ParseBool(val);
