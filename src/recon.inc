@@ -552,7 +552,13 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
             m /= 9.0; float3 sd = sqrt(max(m2 / 9.0 - m * m, 0.0)) * Trw.y + 1.0 / 512.0;
             float3 v = ToYcc(h) - m, a = abs(v / sd); float mx = max(a.x, max(a.y, a.z));
             if (mx > 1.0) v /= mx;
-            float vel = length(pp - float2(p));
+            // head motion is NOT a reason to fade: a still surface's last real frame is re-projected exactly (run 377 on
+            // the user's PC: 4 - 5 deg/s of natural head motion = 2 - 3 px a tick at 5240 px, the old 3 px fade left
+            // the smoothing at ~15 % there - "didn't change anything"). Faded only in fast turns (3 - 6 % of the
+            // width a tick) and for things that move by themselves (threshold in 1440 px-wide pixels, scaled)
+            float pxScale = OutSz.x / 1440.0;
+            float camv = length(pp - float2(p));
+            float vel = 0.0;
             // things that move by themselves (characters, cloth, effects): their last real frame is somewhere else -
             // the depth check alone passes a character's own other part (a ghost inside / beside it). The drawn
             // pass's object motion at this surface (5 taps, 2 cells apart: the silhouette too), in output pixels
@@ -570,7 +576,8 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
                     vel = max(vel, 2.0 * om);
                 }
             }
-            float kv = Trw.z > 0.0 ? saturate(1.0 - vel / Trw.z) : 1.0;
+            float kv = Trw.z > 0.0 ? saturate(1.0 - vel / (Trw.z * pxScale)) : 1.0;
+            kv = min(kv, saturate(2.0 - camv / (0.03 * OutSz.x)));
             o = lerp(c.rgb, max(FromYcc(m + v), 0.0), Trw.x * kv);
             if (Opt.z > 3.5) o = float3(0, kv, mx > 1.0 ? 1.0 : 0.0);   // debug 4: green = used, blue = clipped
         } else if (Opt.z > 3.5) o = float3(1, 0, 0);                    // debug 4: red = history rejected (depth / view)
