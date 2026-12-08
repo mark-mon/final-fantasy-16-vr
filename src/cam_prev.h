@@ -36,6 +36,11 @@ bool FindCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kR
 bool ExactCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kRows][4], float used[kRows][4]);
 float EyeSeparation();
 const char* JitterMatchStatus();  // right eye - left eye along the camera's right axis (game units; 0.063 until known)
+// Fast AER: the cameras' eye follows the pass parity + a phase. Flipped from geometry by the frame warp (the drawn
+// eye's camera on the wrong side of the other eye's: user log Dec 8, 2 x the eye separation for minutes); once that has
+// decided, the jitter vote no longer flips it.
+void FlipAltPhase(const char* why);
+void PhaseByGeometry();
 bool FindCamera(const float nodePos[3], int pass, CamEntry* cur, CamEntry* samePrev, CamEntry* prevPass);
 
 }  // namespace cam_prev

@@ -342,6 +342,7 @@ struct ReconConstants {
 static_assert(sizeof(ReconConstants) == 24 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
 ID3D12RootSignature* g_rcRoot = nullptr;
 std::atomic<float> g_rcClip{10.f};
+std::atomic<bool> g_rcNoSide{false};  // dev aerside 0: no camera-side check (to reproduce the wrong phase)
 std::atomic<bool> g_rcHeld{true};     // held picture first in the resolve (dev aerheld; REBUILT_STEREO_AGENT_GUIDE)
 std::atomic<bool> g_rcClosed{true};   // dotted depth (hair, ropes) closed for the forward splat (dev aerclosed)  // run 376: wide (history of the same still surface kept whole; edge taps on above 2.5)  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
@@ -881,6 +882,29 @@ ID3D12Resource* Rebuild(int source, ID3D12Resource* srcColor, ID3D12Resource* hi
         dst = src;  // the other eye of this tick: the drawn eye moved by the eye separation, in the camera's axes
         for (int i = 0; i < 3; ++i)
             dst.pos[i] = src.pos[i] + src.right[i] * eyeOffset[0] + src.up[i] * eyeOffset[1] + src.back[i] * eyeOffset[2];
+        // Which side is the drawn eye's camera on? The cameras' eye comes from the pass parity + a phase (cam_prev); a
+        // wrong phase files each eye's camera under the other eye, and the rebuilt eye lands 2 x the eye separation from
+        // where it belongs (user log Dec 8, res365: from 134 s on, after a jitter vote flipped the phase; half the test
+        // PC's boots from the start - every head-still test since run 355). Checked every rebuild: the drawn camera minus
+        // the other eye's last camera along the right axis must be minus the separation; 6 rebuilds in a row the
+        // other way round (head motion between ticks is far less than an eye separation): the phase is flipped.
+        if (std::fabs(eyeOffset[0]) > 0.02f && !g_rcNoSide.load()) {
+            Eye other{};
+            if (CameraOf(dest, &other, nullptr)) {
+                float s2[3] = {src.pos[0] - other.pos[0], src.pos[1] - other.pos[1], src.pos[2] - other.pos[2]};
+                const float r = (s2[0] * other.right[0] + s2[1] * other.right[1] + s2[2] * other.right[2]) / -eyeOffset[0];
+                static int s_bad = 0, s_cool = 0;   // cool-down: the rings refill with correctly filed cameras
+                cam_prev::PhaseByGeometry();
+                if (s_cool > 0) --s_cool;
+                else if (r < -0.6f && r > -1.6f) {
+                    if (++s_bad >= 6) {
+                        s_bad = 0;
+                        s_cool = 60;
+                        cam_prev::FlipAltPhase("the drawn eye's camera was on the other eye's side");
+                    }
+                } else if (r > 0.6f && r < 1.6f) s_bad = 0;
+            }
+        }
         static ULONGLONG s_last = 0;
         if (GetTickCount64() - s_last > 5000) {  // check: where the moved camera lands against the other eye's own camera
             s_last = GetTickCount64();
@@ -1292,6 +1316,11 @@ void Poll() {
         } else if (!strcmp(cmd, "aerclosed")) {
             g_rcClosed = v != 0;
             LOG("Fast AER: closed depth %d", v);
+        } else if (!strcmp(cmd, "aerside")) {
+            g_rcNoSide = v == 0;
+            LOG("Fast AER: camera side check %d", v);
+        } else if (!strcmp(cmd, "aerflip")) {
+            cam_prev::FlipAltPhase("dev aerflip");
         } else if (!strcmp(cmd, "aerheld")) {
             g_rcHeld = v != 0;
             LOG("Fast AER: held picture first %d", v);

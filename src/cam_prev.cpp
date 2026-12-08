@@ -50,7 +50,9 @@ struct EyeHist {
 EyeHist g_eye[2];
 constexpr int kRing = 8;
 CamEntry g_ring[2][kRing];
-std::atomic<int> g_altPhase{0}, g_altVote{0};  // Fast AER: camera eye = (pass serial + phase) & 1  // recent cameras per eye (most recent at g_ringNext - 1)
+std::atomic<int> g_altPhase{0}, g_altVote{0};
+std::atomic<bool> g_phaseGeo{false};  // the frame warp decides the phase from geometry (no jitter vote)
+  // Fast AER: camera eye = (pass serial + phase) & 1  // recent cameras per eye (most recent at g_ringNext - 1)
 int g_ringNext[2] = {};
 std::mutex g_mutex;
 std::atomic<int> g_mode{1};  // dev: 0 off, 1 auto (per-eye DLSS evaluating), 2 always
@@ -260,6 +262,16 @@ bool FindCamera(const float nodePos[3], int pass, CamEntry* cur, CamEntry* sameP
 
 // The camera whose projection carries exactly this jitter, in this eye's ring only (no fallback): for captures whose
 // camera was not in the ring yet at their dispatch (the right eye, a pass late), looked up again at present time.
+void FlipAltPhase(const char* why) {
+    g_altPhase ^= 1;
+    g_altVote = 0;
+    static std::atomic<long> s_n{0};
+    LOG("Per-eye motion vectors: alternating eyes - camera eye phase flipped (%s; %ld)", why, ++s_n);
+}
+void PhaseByGeometry() {
+    if (!g_phaseGeo.exchange(true)) LOG("Per-eye motion vectors: alternating eyes - camera eye phase from geometry (jitter vote off)");
+}
+
 bool ExactCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kRows][4], float used[kRows][4]) {
     if (eye < 0 || eye > 1 || w <= 0 || h <= 0) return false;
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -329,7 +341,7 @@ bool FindCameraByJitter(int eye, float jx, float jy, int w, int h, float last[kR
         // only the left eye votes: the right eye's camera arrives a pass after its dispatch (run 327), so its dispatch
         // never finds it and matches the left eye's (same jitter, synced) - that is normal, not a wrong phase
         if (eye != 0 || best < 0.01f) { if (eye == 0) g_altVote = 0; }
-        else if (bo < 0.01f && ++g_altVote > 6) {
+        else if (!g_phaseGeo.load() && bo < 0.01f && ++g_altVote > 6) {
             g_altPhase ^= 1;
             g_altVote = 0;
             static std::atomic<long> s_flips{0};
