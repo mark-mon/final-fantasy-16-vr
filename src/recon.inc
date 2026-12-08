@@ -604,7 +604,8 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
             kv = min(kv, saturate(2.0 - camv / (0.03 * OutSz.x)));
             o = lerp(c.rgb, max(FromYcc(m + v), 0.0), Trw.x * kv);
             if (Opt.z > 3.5) o = float3(0, kv, mx > 1.0 ? 1.0 : 0.0);   // debug 4: green = used, blue = clipped
-        } else if (Opt.z > 3.5) o = float3(1, 0, 0);                    // debug 4: red = history rejected (depth / view)
+            if (Opt.z > 4.5) o = float3(Mov.z, saturate(vel / 4.0), saturate(camv / (0.03 * OutSz.x)));   // debug 5: obj on, own motion, head motion
+        } else if (Opt.z > 3.5 && Opt.z < 4.5) o = float3(1, 0, 0);                    // debug 4: red = history rejected (depth / view)
     }
     if (Opt.z > 1.5 && Opt.z < 3.5) {   // debug 2: the drawn eye's picture (not moved) with its depth in red: do they line up?
         float2 uv2 = (p + 0.5) * OutSz.zw;
