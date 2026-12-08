@@ -85,8 +85,8 @@ float3 PicAt(int2 p) {
 }
 // a drawn pixel's 1 / view depth (0 = sky)
 float WAt(int2 p) { return max(SrcDepth.Load(int3(p, 0)), 0.0) / max(Nz.x, 1e-9); }
-groupshared float gsWv[200];
-float WL(uint2 lt, int dx, int dy) { return gsWv[((int)lt.y + 1 + dy) * 20 + (int)lt.x + 2 + dx]; }
+groupshared float gsWv[240];
+float WL(uint2 lt, int dx, int dy) { return gsWv[((int)lt.y + 2 + dy) * 20 + (int)lt.x + 2 + dx]; }
 void SplatKey(float3 w) {
     float3 e = ToEye(w, dRight, dUp, dBack, dPos);
     if (e.z >= -1e-6) return;   // behind this eye
@@ -122,7 +122,28 @@ void forwardPoint(uint3 t, uint2 lt) {
         // holes inside a surface (hair, beards, foliage: dithered depth, smoothed colour): a far pixel with the same
         // nearer surface on both sides belongs to that surface
         bool hole = false;
-        {
+        // dotted depth (hair, ropes, fur, foliage cards; REBUILT_STEREO_AGENT_GUIDE "closed depth copy", user video
+        // res365 / res366: streaks on Clive's cheek, broken hair and rope beside his head in rebuilt frames): within
+        // 2 texels, a texel clearly farther than the nearest, with 8+ texels of that nearest surface on OPPOSITE sides
+        // (a hole between dots - not a pixel just outside a solid edge), takes the nearest depth
+        if (Seam.w > 0.5) {
+            float wn = wc;
+            [unroll] for (int a = -2; a <= 2; a++) [unroll] for (int b = -2; b <= 2; b++) wn = max(wn, WL(lt, b, a));
+            if (wc * 1.07 < wn) {
+                int cnt = 0; uint quad = 0;
+                [unroll] for (int a = -2; a <= 2; a++) [unroll] for (int b = -2; b <= 2; b++) {
+                    if (WL(lt, b, a) * 1.07 < wn) continue;
+                    cnt++;
+                    if (a == 0 && b == -2) quad |= 1u; if (a == 0 && b == 2) quad |= 2u;     // both ends of the row
+                    if (b == 0 && a == -2) quad |= 4u; if (b == 0 && a == 2) quad |= 8u;     // both ends of the column
+                    if (b < 0 && a < 0) quad |= 16u; if (b > 0 && a > 0) quad |= 32u;
+                    if (b > 0 && a < 0) quad |= 64u; if (b < 0 && a > 0) quad |= 128u;
+                }
+                bool opposite = (quad & 3u) == 3u || (quad & 12u) == 12u || (quad & 48u) == 48u || (quad & 192u) == 192u;
+                if (cnt >= 8 && opposite) { z = 1.0 / wn; hole = true; }
+            }
+        }
+        if (!hole) {
             float nl = max(ww.x, ww.y), nr = max(ww.z, ww.w);
             float wu = t.y > 0 ? WL(lt, 0, -1) : wc, wd = t.y + 1 < (uint)KeySz.y ? WL(lt, 0, 1) : wc;
             bool hx = min(nl, nr) > wc * 1.08 && abs(nl - nr) <= 0.05 * max(nl, nr);
@@ -162,8 +183,8 @@ void forwardPoint(uint3 t, uint2 lt) {
     SplatKey(ToWorld(pe, sRight, sUp, sBack, sPos));
 }
 [numthreads(16, 8, 1)] void forward(uint3 t : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 lt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
-    for (uint i = gi; i < 200u; i += 128u) {   // the group's 1 / depth and its 2-column / 1-row border
-        int2 q = int2(gid.xy) * int2(16, 8) + int2(i % 20u, i / 20u) - int2(2, 1);
+    for (uint i = gi; i < 240u; i += 128u) {   // the group's 1 / depth and its 2-texel border
+        int2 q = int2(gid.xy) * int2(16, 8) + int2(i % 20u, i / 20u) - int2(2, 2);
         gsWv[i] = WAt(clamp(q, int2(0, 0), int2(KeySz.xy) - 1));
     }
     GroupMemoryBarrierWithGroupSync();
@@ -576,7 +597,10 @@ float4 Cr4(float t) { return float4(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t -
                     vel = max(vel, 2.0 * om);
                 }
             }
-            float kv = Trw.z > 0.0 ? saturate(1.0 - vel / (Trw.z * pxScale)) : 1.0;
+            // things that move by themselves: never from the history (user video res366: with the threshold scaled to
+            // 5240 px Clive's idle motion passed and his face / side came from two ticks ago, blocky). In output px:
+            // fully off from 1 px of own motion a tick
+            float kv = saturate(1.0 - vel / 1.0);
             kv = min(kv, saturate(2.0 - camv / (0.03 * OutSz.x)));
             o = lerp(c.rgb, max(FromYcc(m + v), 0.0), Trw.x * kv);
             if (Opt.z > 3.5) o = float3(0, kv, mx > 1.0 ? 1.0 : 0.0);   // debug 4: green = used, blue = clipped

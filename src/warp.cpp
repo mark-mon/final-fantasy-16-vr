@@ -341,7 +341,8 @@ struct ReconConstants {
 };
 static_assert(sizeof(ReconConstants) == 24 * 16 && sizeof(ReconConstants) <= kCbSlot, "recon constants");
 ID3D12RootSignature* g_rcRoot = nullptr;
-std::atomic<float> g_rcClip{10.f};  // run 376: wide (history of the same still surface kept whole; edge taps on above 2.5)  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
+std::atomic<float> g_rcClip{10.f};
+std::atomic<bool> g_rcClosed{true};   // dotted depth (hair, ropes) closed for the forward splat (dev aerclosed)  // run 376: wide (history of the same still surface kept whole; edge taps on above 2.5)  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
 ID3D12PipelineState* g_rcPso[kRcPasses] = {};
 ID3D12DescriptorHeap* g_rcHeap = nullptr;
@@ -556,6 +557,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     c.seam[0] = seam ? 1.f : 0.f;
     c.seam[1] = g_w < g_rcOutW ? 4.f : 2.f;
     c.seam[2] = cfg.aerEdgeGuard ? 1.f : 0.f;
+    c.seam[3] = g_rcClosed.load() ? 1.f : 0.f;
     // debug "DLSS Fast AER jitter fix": the depth was rasterised on the upscaler's jittered grid; read it there.
     // 1 / 2 = the two possible signs of the jitter offset (render pixels), 0 = off (texel centres)
     const float js = cfg.aerJitterFix == 1 ? 1.f : cfg.aerJitterFix == 2 ? -1.f : 0.f;
@@ -1285,6 +1287,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aersmooth")) {
             vr::g_config.aerSmoothing = 0.01f * (float)v;
             LOG("Fast AER: smoothing %.2f", vr::g_config.aerSmoothing);
+        } else if (!strcmp(cmd, "aerclosed")) {
+            g_rcClosed = v != 0;
+            LOG("Fast AER: closed depth %d", v);
         } else if (!strcmp(cmd, "aerclip")) {
             g_rcClip = 0.01f * (float)v;
             LOG("Fast AER: smoothing clip %.2f", g_rcClip.load());
