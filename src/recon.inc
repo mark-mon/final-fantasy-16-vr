@@ -353,6 +353,32 @@ groupshared uint gsCount[4];
                 col = float4(SharpOf(History, hu).rgb, 1.0); kind = 2; zOut = hw;
             }
         }
+        if (Mov.w > 0.5 && Opt.x > 0.5 && kind == 0 && seen && !gap) {
+            // Held picture first (REBUILT_STEREO_AGENT_GUIDE): this eye's own last real frame IS this eye's look (its own
+            // upscaler detail, its own screen-space shading), so where it shows the same surface that does not move by
+            // itself it is taken whole; the drawn eye only for what it sees nearer, what the held frame lacks, and what
+            // moves. The eye no longer flips between its real frame and a copy of the other eye's (runs 371 - 379).
+            bool still = true;
+            if (Mov.z > 0.5) {
+                float2 m = ObjIn.Load(int3(min(int2(su * KeySz.xy), int2(KeySz.xy) - 1), 0)) * Mov.xy * OutSz.xy;
+                still = dot(m, m) <= 0.12;   // the held frame is 2 ticks old: 0.35 px per frame
+            }
+            float2 hu; float hw;
+            if (still && HistFind(uv, dist, hu, hw) && abs(hw - dist) <= 0.04 * dist) {
+                // the held depth's 2 x 2 texels around hu one surface: sharp resampling; beside a held depth edge the
+                // nearest held pixel (no mix with the other surface)
+                int2 hq = clamp(int2(floor(hu * KeySz.xy - Jit.zw - 0.5)), int2(0, 0), int2(KeySz.xy) - 2);
+                float zmin = 1e30, zmax = 0;
+                [unroll] for (int e = 0; e < 4; e++) {
+                    float hz = ZOf(HistDepth.Load(int3(hq + int2(e & 1, e >> 1), 0)), Nz.y);
+                    zmin = min(zmin, hz); zmax = max(zmax, hz);
+                }
+                uint hW, hH; History.GetDimensions(hW, hH);
+                col = zmax > zmin * 1.04 ? History.Load(int3(min(int2(hu * float2(hW, hH)), int2(hW, hH) - 1), 0))
+                                         : float4(SharpOf(History, hu).rgb, 1.0);
+                kind = 4;
+            }
+        }
         if (Seam.z > 0.5 && kind == 0 && seen && !gap) {
             // Edge guard (run 365, the user's doubled sword): the colour image is up to 3x finer than the depth, so beside a
             // depth edge the picture's colour can belong to the other surface (the upscaler's edge reaches into the
@@ -386,7 +412,8 @@ groupshared uint gsCount[4];
         }
         if (Opt.y > 0.5 && kind == 0 && seen && !gap) col.rgb = max(col.rgb + LfAt(uv), 0.0);
         if (Opt.z > 0.5 && Opt.z < 1.5) {   // debug: orange filled from the picture, blue this eye's own last frame, red nothing
-            float3 tint = kind == 1 ? float3(1, 0.45, 0) : kind == 2 ? float3(0.1, 0.4, 1) : kind == 3 ? float3(1, 0, 0) : col.rgb;
+            float3 tint = kind == 1 ? float3(1, 0.45, 0) : kind == 2 ? float3(0.1, 0.4, 1) : kind == 3 ? float3(1, 0, 0) :
+                          kind == 4 ? lerp(col.rgb, float3(0.1, 0.9, 0.2), 0.4) : col.rgb;   // green: the held picture
             col.rgb = lerp(col.rgb, tint, 0.6);
         }
         col.a = 1.0;
