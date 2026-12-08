@@ -343,7 +343,7 @@ static_assert(sizeof(ReconConstants) == 24 * 16 && sizeof(ReconConstants) <= kCb
 ID3D12RootSignature* g_rcRoot = nullptr;
 std::atomic<float> g_rcClip{10.f};
 std::atomic<bool> g_rcNoSide{false};  // dev aerside 0: no camera-side check (to reproduce the wrong phase)
-std::atomic<bool> g_rcHeld{true};     // held picture first in the resolve (dev aerheld; REBUILT_STEREO_AGENT_GUIDE)
+std::atomic<int> g_rcHeld{1};  // held picture first (dev aerheld: 0 off, 1 still surfaces, 2 / 3 also slow movers, +/- motion)
 std::atomic<bool> g_rcClosed{true};   // dotted depth (hair, ropes) closed for the forward splat (dev aerclosed)  // run 376: wide (history of the same still surface kept whole; edge taps on above 2.5)  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
 ID3D12PipelineState* g_rcPso[kRcPasses] = {};
@@ -572,7 +572,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
         c.mov[0] = cs.mvUv[0];
         c.mov[1] = cs.mvUv[1];
         c.mov[2] = cs.haveObj ? 1.f : 0.f;
-        c.mov[3] = g_rcHeld.load() ? 1.f : 0.f;
+        c.mov[3] = (float)g_rcHeld.load();
     }
     {
         static int s_jlog = -1;
@@ -1322,7 +1322,7 @@ void Poll() {
         } else if (!strcmp(cmd, "aerflip")) {
             cam_prev::FlipAltPhase("dev aerflip");
         } else if (!strcmp(cmd, "aerheld")) {
-            g_rcHeld = v != 0;
+            g_rcHeld = v;
             LOG("Fast AER: held picture first %d", v);
         } else if (!strcmp(cmd, "aerclip")) {
             g_rcClip = 0.01f * (float)v;

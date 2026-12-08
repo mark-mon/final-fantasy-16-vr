@@ -358,13 +358,36 @@ groupshared uint gsCount[4];
             // upscaler detail, its own screen-space shading), so where it shows the same surface that does not move by
             // itself it is taken whole; the drawn eye only for what it sees nearer, what the held frame lacks, and what
             // moves. The eye no longer flips between its real frame and a copy of the other eye's (runs 371 - 379).
-            bool still = true;
+            // depth tolerance: 3 % plus the surface's own slope across a depth texel (near slanted surfaces - the bread
+            // basket, the bowls at 0.5 m - differ between the eyes' depth samples by more than a flat 4 %)
+            float gk = 0.0;
+            [unroll] for (int e = 0; e < 4; e++) {
+                uint kn = NearAt(clamp(kp + (e == 0 ? int2(1, 0) : e == 1 ? int2(-1, 0) : e == 2 ? int2(0, 1) : int2(0, -1)), int2(0, 0), int2(KeySz.xy) - 1));
+                if (kn != NONE) gk = max(gk, min(abs(asfloat(kn) - dist), 0.1 * dist));
+            }
+            float tolZ = 0.03 * dist + 1.5 * gk;
+            float2 mUv = 0; bool still = true;
             if (Mov.z > 0.5) {
-                float2 m = ObjIn.Load(int3(min(int2(su * KeySz.xy), int2(KeySz.xy) - 1), 0)) * Mov.xy * OutSz.xy;
+                mUv = ObjIn.Load(int3(min(int2(su * KeySz.xy), int2(KeySz.xy) - 1), 0)) * Mov.xy;
+                float2 m = mUv * OutSz.xy;
                 still = dot(m, m) <= 0.12;   // the held frame is 2 ticks old: 0.35 px per frame
             }
             float2 hu; float hw;
-            if (still && HistFind(uv, dist, hu, hw) && abs(hw - dist) <= 0.04 * dist) {
+            bool found = still && HistFind(uv, dist, hu, hw) && abs(hw - dist) <= tolZ;
+            if (!found && !still && Mov.w > 1.5 && dot(mUv * OutSz.xy, mUv * OutSz.xy) <= 16.0) {
+                // a thing that moves by itself, slowly (an idle character: the user's "noise around the character"):
+                // where it was in the held frame - 2 ticks of its own motion back from the still re-projection - if the
+                // held depth there is the same surface (dev aerheld 2 / 3: the two signs of the motion)
+                float3 eh = ToEye(DestPoint(uv, dist), hRight, hUp, hBack, hPos);
+                if (eh.z < -1e-6) {
+                    hu = ToUv(eh, hTan) - (Mov.w > 2.5 ? -2.0 : 2.0) * mUv;
+                    if (Inside(hu)) {
+                        hw = ZOf(HistDepth.Load(int3(clamp(int2(floor(hu * KeySz.xy - Jit.zw)), int2(0, 0), int2(KeySz.xy) - 1), 0)), Nz.y);
+                        found = abs(hw - (-eh.z)) <= tolZ;
+                    }
+                }
+            }
+            if (found) {
                 // the held depth's 2 x 2 texels around hu one surface: sharp resampling; beside a held depth edge the
                 // nearest held pixel (no mix with the other surface)
                 int2 hq = clamp(int2(floor(hu * KeySz.xy - Jit.zw - 0.5)), int2(0, 0), int2(KeySz.xy) - 2);
