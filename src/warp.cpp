@@ -896,7 +896,14 @@ ID3D12Resource* Rebuild(int source, ID3D12Resource* srcColor, ID3D12Resource* hi
                 const float r = (s2[0] * other.right[0] + s2[1] * other.right[1] + s2[2] * other.right[2]) / -eyeOffset[0];
                 static int s_bad = 0, s_cool = 0;   // cool-down: the rings refill with correctly filed cameras
                 cam_prev::PhaseByGeometry();
+                // the other eye's camera is a tick older: while the camera itself moves fast (an orbit, a run) that
+                // tick's motion can look like an eye separation (tests 385 boots 1 and 2: a flip and its undo 2 s
+                // apart at the stick orbit) - not counted then
+                const float mv[3] = {src.pos[0] - srcPrev.pos[0], src.pos[1] - srcPrev.pos[1], src.pos[2] - srcPrev.pos[2]};
+                const bool havePrev = srcPrev.pos[0] != 0.f || srcPrev.pos[1] != 0.f || srcPrev.pos[2] != 0.f;
+                const bool fast = havePrev && std::sqrt(mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2]) > 0.25f * std::fabs(eyeOffset[0]);
                 if (s_cool > 0) --s_cool;
+                else if (fast) {}
                 else if (r < -0.6f && r > -1.6f) {
                     if (++s_bad >= 6) {
                         s_bad = 0;
