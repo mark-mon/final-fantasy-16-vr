@@ -1419,6 +1419,14 @@ void Poll() {
         } else if (!strcmp(cmd, "aerside")) {
             g_rcNoSide = v == 0;
             LOG("Fast AER: camera side check %d", v);
+        } else if (!strcmp(cmd, "enh")) {   // dev: Enhancements presets for tests (0 neutral, 1 FXAA, 2 colour, 3 sharpen 1.5)
+            auto& k = vr::g_config;
+            k.filterAa = v == 1 ? 1 : 0;
+            k.lumaSharpen = v == 3 ? 1.5f : 0.f;
+            k.filterExposure = v == 2 ? 0.5f : 0.f;
+            k.filterSaturation = v == 2 ? 1.5f : 1.f;
+            k.filterTemperature = v == 2 ? 0.5f : 0.f;
+            LOG("Dev: enhancements preset %d", v);
         } else if (!strcmp(cmd, "framelimit")) {
             vr::g_config.frameLimit = v < 0 ? 0 : v > 3 ? 3 : v;
             LOG("Dev: frame limit %d", vr::g_config.frameLimit);

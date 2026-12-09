@@ -32,6 +32,18 @@ struct Config {
     // DLSS model preset forced on all quality modes: 0 = game / driver default, else sl::DLSSPreset (10 J, 11 K, 12 L, 13 M)
     int dlssPreset = 0;
     float lumaSharpen = 0.f;
+    // Enhancements page (sharedtools vrkit FILTERS.md keys): anti-aliasing added in the headset blit, colour filters
+    int filterAa = 0;              // filter_aa: game | fxaa (0 / 1)
+    bool filterEnable = true;      // filter_enable: the colour rows on / off (A / B)
+    float filterExposure = 0.f;    // filter_exposure  stops -2 .. 2
+    float filterContrast = 1.f;    // filter_contrast  0.5 .. 2
+    float filterGamma = 1.f;       // filter_gamma     0.4 .. 2.5
+    float filterBlack = 0.f;       // filter_levels_black 0 .. 0.4
+    float filterWhite = 1.f;       // filter_levels_white 0.5 .. 1
+    float filterSaturation = 1.f;  // filter_saturation 0 .. 2
+    float filterVibrance = 0.f;    // filter_vibrance  -1 .. 1
+    float filterTemperature = 0.f; // filter_temperature -1 cool .. 1 warm
+    float filterRed = 1.f, filterGreen = 1.f, filterBlue = 1.f;   // filter_red / _green / _blue 0.5 .. 1.5
     float textureLodBias = 0.f;
     bool taaDebug = false;
     bool foveatedDlss = true;       // DLSS only on a centre rectangle of each eye (sharedtools foveated_dlss)

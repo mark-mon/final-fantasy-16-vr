@@ -35,6 +35,7 @@
 #include "vr_shared.h"
 #include "stereo_render.h"
 #include "warp.h"
+#include "filters/fxaa3_11.inc"   // kFxaaHlsl: FXAA 3.11 source (NVIDIA, BSD 3-clause - filters/LICENSE-FXAA.txt)
 #include "cinematic.h"
 #include "menu_options.h"
 #include "hud_layer.h"
@@ -619,10 +620,27 @@ void PollEvents() {
 // ---------------------------------------------------------------------------
 // D3D12 resources
 // ---------------------------------------------------------------------------
-const char* kBlitHlsl = R"(
+// The headset blit: the eye image -> the OpenXR image, with the Enhancements page (sharedtools vrkit FILTERS.md):
+// anti-aliasing (FXAA 3.11, NVIDIA, BSD 3-clause: src/filters/LICENSE-FXAA.txt) -> LumaSharpen -> levels, exposure x RGB
+// (temperature folded in), contrast, gamma, vibrance, saturation - on display-encoded values, like ReShade.
+bool g_fxaaOk = false;
+const char* kBlitHead = R"(
 Texture2D src : register(t0);
 SamplerState samp : register(s0);
-cbuffer Params : register(b0) { uint mode; float sharpen; float2 texel; };
+cbuffer Params : register(b0) {
+    uint mode; float sharpen; float2 texel;          // texel = 1 / source size
+    uint aa; float colourOn; float expGain; float contrast;
+    float invGamma; float black; float white; float saturation;
+    float vibrance; float3 rgbGain;
+};
+)";
+const char* kFxaaDefs = R"(
+#define FXAA_PC 1
+#define FXAA_HLSL_5 1
+#define FXAA_QUALITY__PRESET 29
+#define FXAA_GREEN_AS_LUMA 1
+)";
+const char* kBlitHlsl = R"(
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VSMain(uint id : SV_VertexID) {
     VSOut o;
@@ -647,14 +665,36 @@ float3 LumaSharpen(float3 ori, float2 uv) {
     sharpLuma = (sharpClamp * 2.0) * sharpLuma - sharpClamp;
     return ori + sharpLuma;
 }
+// levels -> exposure x RGB gain -> contrast -> gamma -> vibrance -> saturation (vrkit filters, display-encoded values)
+float3 Colour(float3 c) {
+    c = saturate((c - black) / max(white - black, 0.01));
+    c *= expGain * rgbGain;
+    c = (c - 0.5) * contrast + 0.5;
+    c = pow(saturate(c), invGamma);
+    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    c = lerp(luma, c, 1.0 + vibrance * (1.0 - (mx - mn)));
+    c = lerp(luma, c, saturation);
+    return saturate(c);
+}
 float4 PSMain(VSOut i) : SV_Target {
-    float3 c = saturate(src.SampleLevel(samp, i.uv, 0).rgb);
-    if (sharpen > 0) c = saturate(LumaSharpen(c, i.uv));
-    if (mode == 1) c = SrgbToLinear(c);
+    float3 ori = saturate(src.SampleLevel(samp, i.uv, 0).rgb);
+    float3 c = ori;
+#ifdef WITH_FXAA
+    if (aa == 1) {
+        FxaaTex t; t.smpl = samp; t.tex = src;
+        float4 z = float4(0, 0, 0, 0);
+        c = saturate(FxaaPixelShader(i.uv, z, t, t, t, t, texel, z, z, z, 0.75, 0.125, 0.0312, 8.0, 0.125, 0.05, z).rgb);
+    }
+#endif
+    if (sharpen > 0) c = saturate(c + (LumaSharpen(ori, i.uv) - ori));
     if (mode == 2) c = LinearToSrgb(c);
+    if (colourOn > 0.5) c = Colour(c);
+    if (mode == 1) c = SrgbToLinear(c);
     return float4(c, 1);
 }
 )";
+
 
 bool CompileShaders() {
     HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
@@ -665,8 +705,8 @@ bool CompileShaders() {
     auto compile = reinterpret_cast<pD3DCompile>(GetProcAddress(dc, "D3DCompile"));
     if (!compile) return false;
     ID3DBlob* err = nullptr;
-    auto build = [&](const char* entry, const char* target, ID3DBlob** out) {
-        HRESULT hr = compile(kBlitHlsl, strlen(kBlitHlsl), "ff16vr_blit", nullptr, nullptr, entry, target,
+    auto build = [&](const std::string& text, const char* entry, const char* target, ID3DBlob** out) {
+        HRESULT hr = compile(text.data(), text.size(), "ff16vr_blit", nullptr, nullptr, entry, target,
                              D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &err);
         if (FAILED(hr)) {
             LOG("ERROR: shader %s failed: %s", entry, err ? (const char*)err->GetBufferPointer() : "?");
@@ -676,7 +716,13 @@ bool CompileShaders() {
         SafeRelease(err);
         return true;
     };
-    return build("VSMain", "vs_5_0", &g_vs) && build("PSMain", "ps_5_0", &g_ps);
+    const std::string plain = std::string(kBlitHead) + kBlitHlsl;
+    const std::string withAa = std::string(kBlitHead) + kFxaaDefs + "#define WITH_FXAA 1\n" +
+                               reinterpret_cast<const char*>(kFxaaHlsl) + kBlitHlsl;
+    if (!build(plain, "VSMain", "vs_5_0", &g_vs)) return false;
+    g_fxaaOk = build(withAa, "PSMain", "ps_5_0", &g_ps);
+    if (!g_fxaaOk) LOG("Enhancements: FXAA shader failed - anti-aliasing unavailable");
+    return g_fxaaOk || build(plain, "PSMain", "ps_5_0", &g_ps);
 }
 
 bool EnsureGpuResources() {
@@ -695,7 +741,7 @@ bool EnsureGpuResources() {
     params[0].DescriptorTable.pDescriptorRanges = &range;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[1].Constants.Num32BitValues = 4;  // mode, sharpen, texel size
+    params[1].Constants.Num32BitValues = 16;  // mode, sharpen, texel size, anti-aliasing, colour filters
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_STATIC_SAMPLER_DESC ss{};
     ss.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -950,6 +996,24 @@ void SetRebuiltSrv(ID3D12Resource* r) {
 // backbuffer: the game's image (copied to g_inter and drawn). nullptr: draw the held image of eye `heldEye` instead
 // (heldEye 2: the rebuilt eye image, same colour encoding as the game's image).
 // saveEye >= 0: also keep a copy of g_inter as that eye's held image (frame warp).
+// The blit's 16 root constants: mode, sharpen, texel, then the Enhancements page.
+void BlitConstants(UINT mode, float texelX, float texelY) {
+    const auto& c = vr::g_config;
+    const bool colour = c.filterEnable &&
+        (c.filterExposure != 0.f || c.filterContrast != 1.f || c.filterGamma != 1.f || c.filterBlack != 0.f ||
+         c.filterWhite != 1.f || c.filterSaturation != 1.f || c.filterVibrance != 0.f || c.filterTemperature != 0.f ||
+         c.filterRed != 1.f || c.filterGreen != 1.f || c.filterBlue != 1.f);
+    float k[16] = {0, (std::max)(0.f, c.lumaSharpen), texelX, texelY,
+                   0, colour ? 1.f : 0.f, powf(2.f, c.filterExposure), c.filterContrast,
+                   1.f / (std::max)(c.filterGamma, 0.1f), c.filterBlack, (std::max)(c.filterWhite, c.filterBlack + 0.02f),
+                   c.filterSaturation, c.filterVibrance, c.filterRed * (1.f + 0.15f * c.filterTemperature), c.filterGreen,
+                   c.filterBlue * (1.f - 0.15f * c.filterTemperature)};
+    const UINT aa = c.filterAa == 1 && g_fxaaOk ? 1u : 0u;
+    memcpy(&k[0], &mode, 4);
+    memcpy(&k[4], &aa, 4);
+    g_list->SetGraphicsRoot32BitConstants(1, 16, k, 0);
+}
+
 void RecordAndSubmit(ID3D12Resource* backbuffer, uint32_t imageIndex, uint32_t layer = 0, int saveEye = -1, int heldEye = -1) {
     const uint32_t x0 = 0, w = g_xrW;
     int f = g_frameIdx;
@@ -998,10 +1062,7 @@ void RecordAndSubmit(ID3D12Resource* backbuffer, uint32_t imageIndex, uint32_t l
     D3D12_GPU_DESCRIPTOR_HANDLE srcTable = g_srvHeap->GetGPUDescriptorHandleForHeapStart();
     if (!backbuffer && heldEye >= 0 && heldEye <= 2) srcTable.ptr += (UINT64)(1 + heldEye) * g_srvInc;
     g_list->SetGraphicsRootDescriptorTable(0, srcTable);
-    const float sharpen = (std::max)(0.f, vr::g_config.lumaSharpen);
-    const float consts[4] = {0, sharpen, 1.f / (float)(std::max)((UINT64)1, g_interW), 1.f / (float)(std::max)(1u, g_interH)};
-    g_list->SetGraphicsRoot32BitConstants(1, 4, consts, 0);
-    g_list->SetGraphicsRoot32BitConstant(1, mode, 0);
+    BlitConstants(mode, 1.f / (float)(std::max)((UINT64)1, g_interW), 1.f / (float)(std::max)(1u, g_interH));
     g_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     D3D12_VIEWPORT vp{(float)x0, 0, (float)w, (float)g_xrH, 0, 1};
     D3D12_RECT sc{(LONG)x0, 0, (LONG)(x0 + w), (LONG)g_xrH};

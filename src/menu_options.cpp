@@ -102,10 +102,6 @@ void Register() {
                                LOG("Menu: FrameLimit -> %d", vr::g_config.frameLimit);
                            });
     fl.choiceLabels = {"Off", "Full (90 at 90 Hz)", "Half (45)", "Third (30)"};
-    o.AddFloat("VR", "LumaSharpen", "Sharpening (LumaSharpen)", &c.lumaSharpen, 0.f, 5.f, 0.05f, 2,
-               "Sharpens the image in the headset (luma only, clamped so edges don't halo). 0 = off; anything above 0 "
-               "sharpens, never blurs. 0.65 is the LumaSharpen shader's original default, 1 to 1.5 suits DLSS Performance, "
-               "up to 5 (above 1 the edge limit grows too). Live.");
     o.AddFloat("VR", "TextureLodBias", "Texture sharpness (LOD bias)", &c.textureLodBias, -2.f, 0.f, 0.05f, 2,
                "Makes the game pick sharper texture mip levels (negative = sharper; -0.5 to -1 suits DLSS Performance). "
                "Too low makes textures shimmer. Live for most textures; the rest after a restart.",
@@ -134,6 +130,60 @@ void Register() {
     o.AddChoice("Performance", "FoveatedOuterRate", "Outer rate", &s_outer, {"2x2", "4x4"},
                 "Shading rate outside the half-rate radius (4x4 is faster, softer).",
                 [] { vr::g_config.foveatedOuterRate = s_outer == "4x4" ? 1 : 0; });
+
+    // ---- Enhancements (sharedtools vrkit FILTERS.md: the same rows and keys as the other VR mods' Filters page; the
+    // work is done in the headset blit - xr_screen.cpp kBlitHlsl - so the HUD and this menu are not touched)
+    static std::string s_aa;
+    s_aa = c.filterAa == 1 ? "fxaa" : "game";
+    auto& aa = o.AddChoice("Enhancements", "filter_aa", "Anti-aliasing", &s_aa, {"game", "fxaa"},
+                           "Game: only what the game itself does (DLSS / TAA). FXAA: smooths every remaining edge, softens "
+                           "fine detail a little; added on top of the game's own anti-aliasing. Live.",
+                           [] { vr::g_config.filterAa = s_aa == "fxaa" ? 1 : 0; });
+    aa.choiceLabels = {"Game", "FXAA"};
+    o.AddFloat("Enhancements", "LumaSharpen", "Sharpen", &c.lumaSharpen, 0.f, 5.f, 0.05f, 2,
+               "LumaSharpen: sharpens the image in the headset (luma only, clamped so edges don't halo). 0 = off. 0.65 is "
+               "the shader's classic default, 1 to 1.5 suits DLSS Performance, up to 5. Live.");
+    o.AddBool("Enhancements", "filter_enable", "Colour filters on", &c.filterEnable,
+              "Switch every colour filter below off and on to compare. Anti-aliasing and Sharpen are separate.");
+    o.AddFloat("Enhancements", "filter_exposure", "Exposure (stops)", &c.filterExposure, -2.f, 2.f, 0.05f, 2,
+               "Overall brightness. +1 = twice as bright.");
+    o.AddFloat("Enhancements", "filter_contrast", "Contrast", &c.filterContrast, 0.5f, 2.f, 0.02f, 2, "Around mid grey. 1.00 = unchanged.");
+    o.AddFloat("Enhancements", "filter_gamma", "Gamma", &c.filterGamma, 0.4f, 2.5f, 0.02f, 2,
+               "Above 1 lifts mid tones and shadows, below 1 darkens them. Black and white stay.");
+    o.AddFloat("Enhancements", "filter_levels_black", "Levels: black point", &c.filterBlack, 0.f, 0.4f, 0.005f, 3,
+               "Everything at or below this becomes black. Raise it if blacks look grey / hazy.");
+    o.AddFloat("Enhancements", "filter_levels_white", "Levels: white point", &c.filterWhite, 0.5f, 1.f, 0.005f, 3,
+               "Everything at or above this becomes white. Lower it for a brighter, punchier picture.");
+    o.AddFloat("Enhancements", "filter_saturation", "Saturation", &c.filterSaturation, 0.f, 2.f, 0.02f, 2,
+               "0 = black and white, 1.00 = unchanged.");
+    o.AddFloat("Enhancements", "filter_vibrance", "Vibrance", &c.filterVibrance, -1.f, 1.f, 0.02f, 2,
+               "Saturation that mostly affects dull colours and leaves strong ones alone.");
+    o.AddFloat("Enhancements", "filter_temperature", "Colour temperature", &c.filterTemperature, -1.f, 1.f, 0.02f, 2,
+               "Negative = cooler (blue), positive = warmer (orange).");
+    o.AddFloat("Enhancements", "filter_red", "Red", &c.filterRed, 0.5f, 1.5f, 0.01f, 2, "");
+    o.AddFloat("Enhancements", "filter_green", "Green", &c.filterGreen, 0.5f, 1.5f, 0.01f, 2, "");
+    o.AddFloat("Enhancements", "filter_blue", "Blue", &c.filterBlue, 0.5f, 1.5f, 0.01f, 2, "");
+    // neutral values as each row's "reset" value (the menu's per-row reset and the action below)
+    for (auto& opt : o.All()) {
+        if (opt.page != "Enhancements" || opt.type == vrkit::OptType::Action) continue;
+        if (opt.type == vrkit::OptType::Bool) opt.defaultText = "true";
+        else if (opt.type == vrkit::OptType::Choice) opt.defaultText = "game";
+        else {
+            const bool one = opt.key == "filter_contrast" || opt.key == "filter_gamma" || opt.key == "filter_levels_white" ||
+                             opt.key == "filter_saturation" || opt.key == "filter_red" || opt.key == "filter_green" ||
+                             opt.key == "filter_blue";
+            char t[32];
+            snprintf(t, sizeof(t), "%.*f", opt.decimals, one ? 1.0 : 0.0);
+            opt.defaultText = t;
+        }
+    }
+    o.AddAction("Enhancements", "Reset all enhancements", [] {
+        auto& reg = vrkit::Options::Get();
+        for (auto& opt : reg.All())
+            if (opt.page == "Enhancements" && opt.type != vrkit::OptType::Action) reg.Reset(opt);
+        vr::g_config.filterAa = s_aa == "fxaa" ? 1 : 0;
+        LOG("Menu: enhancements reset");
+    }, "Anti-aliasing to Game, Sharpen to 0, every colour filter to neutral.");
 
     // ---- Screen (Flat mode, menus, cutscenes without a gameplay camera)
     o.AddFloat("Screen", "ScreenDistance", "Screen distance (m)", &c.screenDistance, 0.5f, 20.f, 0.1f, 1,
