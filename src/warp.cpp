@@ -507,26 +507,30 @@ void ReconDescriptors(int table, ID3D12Resource* srcColor, ID3D12Resource* histC
 // about half the boots that is the other eye's (tests 384 - 387; the user's sessions): the depth then does not match its
 // picture, and characters and near things split along the wrong outline every other frame. Told apart by the rebuilt
 // eye's own last real frame: where the drawn eye sees a surface, the own frame shows the same surface at the same depth
-// on 97 - 98 % of those pixels with the right depth, 56 - 59 % with the other eye's (test 388). Below 80 % twice in a
-// row: the captures are filed the other way for a trial, kept when the agreement rises by 10 points, else put back.
+// on 96 - 98 % of those pixels with the right depth, 56 - 59 % with the other eye's (test 388) - but 83 % in a far view
+// (test 390: 30 s before the check saw a near thing; the user: ~15 s). Below 92 % twice in a row: the captures are filed
+// the other way for a trial, kept when the agreement rises by 8 points, else put back; each failed trial doubles the
+// wait before the next (a busy scene in the right state does not flash every few seconds).
 std::atomic<bool> g_rcCapAb{true};   // dev aercapab 0: off
 float g_agreeDepth = 0, g_agreeColour = 0;
 void OnAgreement(float depth, float colour) {
     g_agreeDepth = depth;
     g_agreeColour = colour;
-    static int s_bad = 0, s_trial = -1, s_cool = 0;
+    static int s_bad = 0, s_trial = -1, s_cool = 0, s_coolNext = 10;
     static float s_base = 0, s_sum = 0;
     if (!g_rcCapAb.load()) { s_trial = -1; s_bad = 0; return; }
     if (s_trial >= 0) {   // trial: the first sample after the flip can still be from frames before it
         if (++s_trial >= 2) s_sum += depth;
         if (s_trial < 3) return;
         const float now = s_sum / 2.f;
-        if (now > s_base + 0.10f) {
+        if (now > s_base + 0.08f) {
+            s_coolNext = 10;
             LOG("Fast AER: the drawn eye's depth was the other eye's - captures filed the other way (own last frame agrees "
                 "%.1f %% -> %.1f %%; capture swap %d)", 100.f * s_base, 100.f * now, g_capSwap.load());
         } else {
             g_capSwap ^= 1;
-            s_cool = 10;
+            s_cool = s_coolNext;
+            s_coolNext = std::min(s_coolNext * 2, 40);   // at most ~15 s: a wrong start after the title screen still found soon
             LOG("Fast AER: capture label trial not better (%.1f %% -> %.1f %%) - put back (capture swap %d)", 100.f * s_base,
                 100.f * now, g_capSwap.load());
         }
@@ -535,7 +539,7 @@ void OnAgreement(float depth, float colour) {
         return;
     }
     if (s_cool > 0) { --s_cool; return; }
-    if (depth >= 0.80f) { s_bad = 0; return; }
+    if (depth >= 0.92f) { s_bad = 0; return; }
     if (++s_bad < 2) return;
     s_base = depth;
     s_sum = 0;
