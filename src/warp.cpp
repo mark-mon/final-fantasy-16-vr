@@ -343,7 +343,8 @@ static_assert(sizeof(ReconConstants) == 24 * 16 && sizeof(ReconConstants) <= kCb
 ID3D12RootSignature* g_rcRoot = nullptr;
 std::atomic<float> g_rcClip{10.f};
 std::atomic<bool> g_rcNoSide{false};  // dev aerside 0: no camera-side check (to reproduce the wrong phase)
-std::atomic<bool> g_rcNoCapFlip{false};  // dev aercapflip 0: the side check flips the cameras only (res370 / 371)
+std::atomic<bool> g_rcNoCapFlip{true};   // dev aercapflip 1: the side check also flips the captures (res372 / 373)
+std::atomic<bool> g_rcNoCapCheck{false}; // dev aercapcheck 0: no capture eye check
 std::atomic<int> g_rcHeld{1};  // held picture first (dev aerheld: 0 off, 1 still surfaces, 2 / 3 also slow movers, +/- motion)
 std::atomic<bool> g_rcClosed{true};   // dotted depth (hair, ropes) closed for the forward splat (dev aerclosed)  // run 376: wide (history of the same still surface kept whole; edge taps on above 2.5)  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
@@ -819,10 +820,45 @@ void DumpNow(int eye) {
     }
 }
 
+// Which eye did this upscaler pass really draw? The capture is filed by the frame eye at the upscaler, which can be
+// the other eye's (test 386: boots with the cameras right and the depth the other eye's; test 385: both wrong) - then
+// the drawn eye's depth does not match its picture, and characters and near things split along the wrong outline every
+// other frame. The camera position the game gave the upscaler (sl::Constants cameraPos) is this pass's own: nearer the
+// other eye's camera than the filed eye's, 6 passes in a row -> captures filed the other way.
+void CheckCaptureEye(const stereo_edge::Inputs& in, int eye) {
+    if (g_rcNoCapCheck.load() || !stereo_render::WarpActive()) return;
+    Eye a{}, b{};
+    if (!CameraOf(eye, &a, nullptr) || !CameraOf(eye ^ 1, &b, nullptr)) return;
+    auto d = [&](const Eye& e) {
+        const float x = in.camPos[0] - e.pos[0], y = in.camPos[1] - e.pos[1], z = in.camPos[2] - e.pos[2];
+        return std::sqrt(x * x + y * y + z * z);
+    };
+    const float da = d(a), db = d(b);
+    float ab[3] = {a.pos[0] - b.pos[0], a.pos[1] - b.pos[1], a.pos[2] - b.pos[2]};
+    const float sep = std::sqrt(ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]);
+    static int s_log = 0, s_bad = 0, s_cool = 0;
+    if (s_log < 6 || (s_log % 5400) == 0)
+        LOG("Fast AER: capture eye check - filed eye %d, pass camera %.3f %.3f %.3f: %.4f from the filed eye's camera, %.4f from "
+            "the other eye's (eyes %.4f apart)", eye, in.camPos[0], in.camPos[1], in.camPos[2], da, db, sep);
+    ++s_log;
+    if (sep < 0.02f || sep > 0.3f) return;   // no stereo pair to tell apart
+    if (s_cool > 0) { --s_cool; return; }
+    if (db < 0.3f * sep && da > 0.7f * sep) {
+        if (++s_bad >= 6) {
+            s_bad = 0;
+            s_cool = 30;
+            g_capSwap ^= 1;
+            LOG("Fast AER: the drawn eye's depth was the other eye's - captures filed the other way (capture swap %d)",
+                g_capSwap.load());
+        }
+    } else if (da < 0.3f * sep && db > 0.7f * sep) s_bad = 0;
+}
+
 void OnUpscalerInputs(ID3D12GraphicsCommandList* cl, const stereo_edge::Inputs& in, int eye) {
     if (!Wanted() || eye < 0 || eye > 1 || !g_dev) return;
     const int passEye = eye;
     eye ^= g_capSwap.load() & 1;
+    CheckCaptureEye(in, eye);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!EnsureExtent((UINT)in.w, (UINT)in.h)) return;
     const int slot = (int)(g_capSeq[eye] % kCaps);
@@ -1334,6 +1370,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aerside")) {
             g_rcNoSide = v == 0;
             LOG("Fast AER: camera side check %d", v);
+        } else if (!strcmp(cmd, "aercapcheck")) {
+            g_rcNoCapCheck = v == 0;
+            LOG("Fast AER: capture eye check %d", v);
         } else if (!strcmp(cmd, "aercapflip")) {
             g_rcNoCapFlip = v == 0;
             LOG("Fast AER: capture flip with the camera phase %d", v);
