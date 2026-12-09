@@ -344,7 +344,7 @@ ID3D12RootSignature* g_rcRoot = nullptr;
 std::atomic<float> g_rcClip{10.f};
 std::atomic<bool> g_rcNoSide{false};  // dev aerside 0: no camera-side check (to reproduce the wrong phase)
 std::atomic<bool> g_rcNoCapFlip{true};   // dev aercapflip 1: the side check also flips the captures (res372 / 373)
-std::atomic<bool> g_rcNoCapCheck{false}; // dev aercapcheck 0: no capture eye check
+std::atomic<bool> g_rcNoCapCheck{true};  // dev aercapcheck 1: capture eye from sl cameraPos (FF16 gives the head centre: no use)
 std::atomic<int> g_rcHeld{1};  // held picture first (dev aerheld: 0 off, 1 still surfaces, 2 / 3 also slow movers, +/- motion)
 std::atomic<bool> g_rcClosed{true};   // dotted depth (hair, ropes) closed for the forward splat (dev aerclosed)  // run 376: wide (history of the same still surface kept whole; edge taps on above 2.5)  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
@@ -503,21 +503,34 @@ void ReconDescriptors(int table, ID3D12Resource* srcColor, ID3D12Resource* histC
     g_dev->CreateUnorderedAccessView(g_stats, nullptr, &bu, h);
 }
 
+// Agreement of the rebuilt eye's own last real frame with the drawn eye (fractions of the seen pixels: same depth, same
+// colour). Dev: logged; the A / B choice of the capture labels comes after test 388 shows how far apart the two are.
+float g_agreeDepth = 0, g_agreeColour = 0;
+void OnAgreement(float depth, float colour) {
+    g_agreeDepth = depth;
+    g_agreeColour = colour;
+}
+
 // The statistics of an earlier rebuild, when its copy is done (every ~3 s).
 void ReconStats() {
     if (g_rcRbState != 2 || !g_rcRb || g_fence->GetCompletedValue() < g_rcRbFence) return;
     g_rcRbState = 0;
     uint32_t* p = nullptr;
-    D3D12_RANGE rr{0, 16};
+    D3D12_RANGE rr{0, 32};
     if (FAILED(g_rcRb->Map(0, &rr, reinterpret_cast<void**>(&p))) || !p) return;
-    uint32_t n[4];
+    uint32_t n[8];
     memcpy(n, p, sizeof(n));
     D3D12_RANGE none{0, 0};
     g_rcRb->Unmap(0, &none);
     if (!n[0]) return;
+    if (n[4] > 1000) OnAgreement((float)n[5] / (float)n[4], (float)n[6] / (float)n[4]);
     const double all = (double)n[0];
-    LOG("Fast AER: eye %d rebuilt: gaps %.2f %% (own last frame %.2f %%, from the picture %.2f %%, nothing %.2f %%)", g_rcRbEye,
-        100.0 * (n[1] + n[2] + n[3]) / all, 100.0 * n[2] / all, 100.0 * n[1] / all, 100.0 * n[3] / all);
+    static int s_n = 0;
+    if ((s_n++ % 2) == 0)
+    LOG("Fast AER: eye %d rebuilt: gaps %.2f %% (own last frame %.2f %%, from the picture %.2f %%, nothing %.2f %%); own last frame "
+        "agrees: depth %.1f %%, colour %.1f %% (capture swap %d)", g_rcRbEye,
+        100.0 * (n[1] + n[2] + n[3]) / all, 100.0 * n[2] / all, 100.0 * n[1] / all, 100.0 * n[3] / all,
+        n[4] ? 100.0 * n[5] / n[4] : 0.0, n[4] ? 100.0 * n[6] / n[4] : 0.0, g_capSwap.load());
 }
 
 void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& src, const Eye& dst, bool own,
@@ -643,7 +656,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     if (histTex != srcColor) Barrier(l, histTex, kAll, kPs);
     if (stats) {
         Barrier(l, g_stats, kUavS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        l->CopyBufferRegion(g_rcRb, 0, g_stats, 0, 16);
+        l->CopyBufferRegion(g_rcRb, 0, g_stats, 0, 32);
         Barrier(l, g_stats, D3D12_RESOURCE_STATE_COPY_SOURCE, kUavS);
         g_rcRbState = 1;
         g_rcRbEye = dest;

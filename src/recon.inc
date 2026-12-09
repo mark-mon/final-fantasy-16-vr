@@ -296,9 +296,9 @@ float3 LfAt(float2 uv) {
 }
 
 // ---------------------------------------------------------------- resolve
-groupshared uint gsCount[4];
+groupshared uint gsCount[8];
 [numthreads(16, 8, 1)] void resolve(uint3 t : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
-    if (gi < 4) gsCount[gi] = 0;
+    if (gi < 8) gsCount[gi] = 0;
     GroupMemoryBarrierWithGroupSync();
     if (t.x < (uint)OutSz.x && t.y < (uint)OutSz.y) {
         int kind = 0;   // 0 seen by the drawn eye, 1 gap filled from the picture, 2 gap from this eye's own last frame, 3 nothing
@@ -351,6 +351,18 @@ groupshared uint gsCount[4];
             if (Opt.x > 0.5 && HistFind(uv, dist, hu, hw) &&
                 (!gap || !seen || (gapFg > 0.0 ? hw >= gapFg * 1.02 : hw >= dist * 0.85))) {
                 col = float4(SharpOf(History, hu).rgb, 1.0); kind = 2; zOut = hw;
+            }
+        }
+        if (Misc.y > 0.5 && Opt.x > 0.5 && kind == 0 && seen && !gap && dist < 30.0) {
+            // statistics: does this eye's own last real frame agree with the drawn eye here (same surface, same colour)?
+            // Low when the drawn eye's depth is not its own (captures filed under the wrong eye) - the eye-label check
+            float2 hu; float hw; uint o;
+            InterlockedAdd(gsCount[4], 1u, o);
+            if (HistFind(uv, dist, hu, hw) && abs(hw - dist) <= 0.03 * dist) {
+                InterlockedAdd(gsCount[5], 1u, o);
+                float3 hc = SharpOf(History, hu).rgb;
+                float lh = dot(hc, float3(0.3, 0.5, 0.2)), ld = dot(col.rgb, float3(0.3, 0.5, 0.2));
+                if (abs(lh - ld) <= 0.02 + 0.08 * max(lh, ld)) InterlockedAdd(gsCount[6], 1u, o);
             }
         }
         if (Mov.w > 0.5 && Opt.x > 0.5 && kind == 0 && seen && !gap) {
@@ -451,7 +463,7 @@ groupshared uint gsCount[4];
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    if (Misc.y > 0.5 && gi < 4 && gsCount[gi]) { uint o; Counters.InterlockedAdd(gi * 4, gsCount[gi], o); }
+    if (Misc.y > 0.5 && gi < 8 && gsCount[gi]) { uint o; Counters.InterlockedAdd(gi * 4, gsCount[gi], o); }
 }
 
 )"  // next literal (MSVC 16 KB limit)
