@@ -21,6 +21,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -42,6 +43,52 @@
 
 namespace xr {
 namespace {
+
+// ---- Frame limit (sharedtools\vr_frame_pacing\refresh_matching.md): the game held to headset refresh / N.
+// The headset's NOMINAL period: the shortest xrWaitFrame period seen (SteamVR reports 2x / 3x while it throttles).
+std::atomic<int64_t> g_periodNs{0};
+void NotePeriod(XrDuration p) {
+    if (p <= 0) return;
+    int64_t cur = g_periodNs.load();
+    if (cur == 0 || p < cur) g_periodNs = p;
+}
+// Called first in the present hook, before any lock: waits for the next slot of a fixed cadence period x N. A late
+// frame (more than a step behind) restarts the cadence from now - no burst of catch-up frames.
+void FrameLimit() {
+    static LARGE_INTEGER s_freq{};
+    static int64_t s_next = 0;
+    static HANDLE s_timer = nullptr;
+    static int s_n = 0, s_lastN = -1;
+    static LARGE_INTEGER s_t0{};
+    const int n = vr::g_config.frameLimit;
+    const int64_t periodNs = g_periodNs.load();
+    if (n <= 0 || periodNs <= 0) { s_next = 0; s_lastN = n; return; }
+    if (!s_freq.QuadPart) QueryPerformanceFrequency(&s_freq);
+    if (!s_timer) s_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    const int64_t f = s_freq.QuadPart;
+    const int64_t step = (int64_t)((double)periodNs * n * (double)f / 1e9);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (n != s_lastN || s_next == 0 || now.QuadPart - s_next > step) s_next = now.QuadPart;
+    s_lastN = n;
+    const int64_t wait = s_next - now.QuadPart - f * 6 / 10000;   // sleep to 0.6 ms before the slot
+    if (wait > 0 && s_timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(wait * 10000000 / f);
+        SetWaitableTimer(s_timer, &due, 0, nullptr, nullptr, FALSE);
+        WaitForSingleObject(s_timer, 100);
+    }
+    do QueryPerformanceCounter(&now); while (now.QuadPart < s_next);
+    s_next += step;
+    if (s_n == 0) s_t0 = now;
+    if (++s_n >= 300) {
+        const double sec = (double)(now.QuadPart - s_t0.QuadPart) / (double)f;
+        LOG("Frame limit: %.1f fps (target %.1f = headset %.1f Hz / %d)", sec > 0 ? 299.0 / sec : 0.0, 1e9 / ((double)periodNs * n),
+            1e9 / (double)periodNs, n);
+        s_n = 0;
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // OpenXR function table
@@ -1655,6 +1702,7 @@ void NativePresent(ID3D12Resource* bb, uint32_t eyeW, uint32_t eyeH) {
         nf = NativeFrame{};
         XrFrameWaitInfo waitInfo{XR_TYPE_FRAME_WAIT_INFO};
         if (!Check(xrWaitFrame(g_session, &waitInfo, &nf.fs), "xrWaitFrame")) { vrs::CountPresent(); return; }
+        NotePeriod(nf.fs.predictedDisplayPeriod);
         XrFrameBeginInfo beginInfo{XR_TYPE_FRAME_BEGIN_INFO};
         if (!Check(xrBeginFrame(g_session, &beginInfo), "xrBeginFrame")) { vrs::CountPresent(); return; }
         nf.open = true;
@@ -1887,6 +1935,7 @@ void OnResizeBuffers(IDXGISwapChain* sc) {
 }
 
 void OnPresent(IDXGISwapChain* sc) {
+    if (sc == g_gameSwap) FrameLimit();
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
     if (g_disabled || sc != g_gameSwap || !g_queue || !g_device) return;
 
@@ -1949,6 +1998,7 @@ void OnPresent(IDXGISwapChain* sc) {
         bb->Release();
         return;
     }
+    NotePeriod(fs.predictedDisplayPeriod);
     XrFrameBeginInfo beginInfo{XR_TYPE_FRAME_BEGIN_INFO};
     if (!Check(xrBeginFrame(g_session, &beginInfo), "xrBeginFrame")) {
         bb->Release();

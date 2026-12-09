@@ -558,7 +558,7 @@ void ReconStats() {
     if (n[4] > 1000) OnAgreement((float)n[5] / (float)n[4], (float)n[6] / (float)n[4]);
     const double all = (double)n[0];
     static int s_n = 0;
-    if ((s_n++ % 4) == 0)
+    if ((s_n++ % 8) == 0)
     LOG("Fast AER: eye %d rebuilt: gaps %.2f %% (own last frame %.2f %%, from the picture %.2f %%, nothing %.2f %%); own last frame "
         "agrees: depth %.1f %%, colour %.1f %% (capture swap %d)", g_rcRbEye,
         100.0 * (n[1] + n[2] + n[3]) / all, 100.0 * n[2] / all, 100.0 * n[1] / all, 100.0 * n[3] / all,
@@ -571,7 +571,7 @@ void RecordRecon(ID3D12GraphicsCommandList* l, int source, int dest, const Eye& 
     const Eye& held = own ? g_held[dest] : src;
     ID3D12Resource* histTex = own ? histColor : srcColor;
     ID3D12Resource* histDepth = own ? g_heldDepth[dest] : g_depth[source][Cur(source)];
-    const bool stats = g_rcRb && g_rcRbState == 0 && (g_rcRuns % 61) == 1;
+    const bool stats = g_rcRb && g_rcRbState == 0 && (g_rcRuns % 31) == 1;  // ~3 per s at 90 fps: the depth-label check decides in ~2 s
     ReconConstants c{};
     PutEye4(c.dRight, c.dUp, c.dBack, c.dPos, dst);
     PutEye4(c.sRight, c.sUp, c.sBack, c.sPos, src);
@@ -1415,6 +1415,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aerside")) {
             g_rcNoSide = v == 0;
             LOG("Fast AER: camera side check %d", v);
+        } else if (!strcmp(cmd, "framelimit")) {
+            vr::g_config.frameLimit = v < 0 ? 0 : v > 3 ? 3 : v;
+            LOG("Dev: frame limit %d", vr::g_config.frameLimit);
         } else if (!strcmp(cmd, "aercapab")) {
             g_rcCapAb = v != 0;
             LOG("Fast AER: capture label check %d", v);

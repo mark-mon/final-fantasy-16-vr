@@ -88,6 +88,20 @@ void Register() {
                            });
     dp.choiceLabels = {"Game default", "K (transformer, quality)", "M (transformer, fast)", "L (ultra performance)", "J"};
     // WarpEdgeBand (0..16) stays a config.txt / dev key: frame warp is not offered in the menu.
+    static std::string s_frameLimit;
+    s_frameLimit = c.frameLimit == 1 ? "Full" : c.frameLimit == 2 ? "Half" : c.frameLimit == 3 ? "Third" : "Off";
+    auto& fl = o.AddChoice("VR", "FrameLimit", "Frame limit", &s_frameLimit, {"Off", "Full", "Half", "Third"},
+                           "Holds the game to a steady fraction of the headset's refresh: Full = every refresh (90 fps at "
+                           "90 Hz), Half = 45, Third = 30. Steady frames in step with the display look smoother than a "
+                           "higher but uneven rate; Half / Third leave the in-between frames to SteamVR (motion smoothing). "
+                           "Counted per game frame: in Stereo Rebuild one frame is one eye. Off = as fast as the headset "
+                           "lets it (as before). Live.",
+                           [] {
+                               vr::g_config.frameLimit = s_frameLimit == "Full" ? 1 : s_frameLimit == "Half" ? 2
+                                                       : s_frameLimit == "Third" ? 3 : 0;
+                               LOG("Menu: FrameLimit -> %d", vr::g_config.frameLimit);
+                           });
+    fl.choiceLabels = {"Off", "Full (90 at 90 Hz)", "Half (45)", "Third (30)"};
     o.AddFloat("VR", "LumaSharpen", "Sharpening (LumaSharpen)", &c.lumaSharpen, 0.f, 5.f, 0.05f, 2,
                "Sharpens the image in the headset (luma only, clamped so edges don't halo). 0 = off; anything above 0 "
                "sharpens, never blurs. 0.65 is the LumaSharpen shader's original default, 1 to 1.5 suits DLSS Performance, "

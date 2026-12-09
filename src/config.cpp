@@ -246,6 +246,10 @@ void LoadConfig() {
         else if (key == "aerdebug") c.aerDebug = ParseBool(val);
         else if (key == "aerseamless") c.aerSeamless = ParseBool(val);
         else if (key == "aeredgeguard") c.aerEdgeGuard = ParseBool(val);
+        else if (key == "framelimit") {
+            const std::string m = Lower(val);
+            c.frameLimit = m == "full" || m == "1" ? 1 : m == "half" || m == "2" ? 2 : m == "third" || m == "3" ? 3 : 0;
+        }
         else if (key == "aerpairlag") c.aerPairLag = std::clamp(atoi(val.c_str()), -1, 2);
         else if (key == "dlssfastaerjitterfix" || key == "aerjitterfix") {
             const std::string m = Lower(val);
