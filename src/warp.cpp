@@ -503,12 +503,44 @@ void ReconDescriptors(int table, ID3D12Resource* srcColor, ID3D12Resource* histC
     g_dev->CreateUnorderedAccessView(g_stats, nullptr, &bu, h);
 }
 
-// Agreement of the rebuilt eye's own last real frame with the drawn eye (fractions of the seen pixels: same depth, same
-// colour). Dev: logged; the A / B choice of the capture labels comes after test 388 shows how far apart the two are.
+// Which eye's depth is the drawn eye's? The captures (depth, vectors) are filed by the frame eye at the upscaler, and in
+// about half the boots that is the other eye's (tests 384 - 387; the user's sessions): the depth then does not match its
+// picture, and characters and near things split along the wrong outline every other frame. Told apart by the rebuilt
+// eye's own last real frame: where the drawn eye sees a surface, the own frame shows the same surface at the same depth
+// on 97 - 98 % of those pixels with the right depth, 56 - 59 % with the other eye's (test 388). Below 80 % twice in a
+// row: the captures are filed the other way for a trial, kept when the agreement rises by 10 points, else put back.
+std::atomic<bool> g_rcCapAb{true};   // dev aercapab 0: off
 float g_agreeDepth = 0, g_agreeColour = 0;
 void OnAgreement(float depth, float colour) {
     g_agreeDepth = depth;
     g_agreeColour = colour;
+    static int s_bad = 0, s_trial = -1, s_cool = 0;
+    static float s_base = 0, s_sum = 0;
+    if (!g_rcCapAb.load()) { s_trial = -1; s_bad = 0; return; }
+    if (s_trial >= 0) {   // trial: the first sample after the flip can still be from frames before it
+        if (++s_trial >= 2) s_sum += depth;
+        if (s_trial < 3) return;
+        const float now = s_sum / 2.f;
+        if (now > s_base + 0.10f) {
+            LOG("Fast AER: the drawn eye's depth was the other eye's - captures filed the other way (own last frame agrees "
+                "%.1f %% -> %.1f %%; capture swap %d)", 100.f * s_base, 100.f * now, g_capSwap.load());
+        } else {
+            g_capSwap ^= 1;
+            s_cool = 10;
+            LOG("Fast AER: capture label trial not better (%.1f %% -> %.1f %%) - put back (capture swap %d)", 100.f * s_base,
+                100.f * now, g_capSwap.load());
+        }
+        s_trial = -1;
+        s_bad = 0;
+        return;
+    }
+    if (s_cool > 0) { --s_cool; return; }
+    if (depth >= 0.80f) { s_bad = 0; return; }
+    if (++s_bad < 2) return;
+    s_base = depth;
+    s_sum = 0;
+    s_trial = 0;
+    g_capSwap ^= 1;
 }
 
 // The statistics of an earlier rebuild, when its copy is done (every ~3 s).
@@ -526,7 +558,7 @@ void ReconStats() {
     if (n[4] > 1000) OnAgreement((float)n[5] / (float)n[4], (float)n[6] / (float)n[4]);
     const double all = (double)n[0];
     static int s_n = 0;
-    if ((s_n++ % 2) == 0)
+    if ((s_n++ % 4) == 0)
     LOG("Fast AER: eye %d rebuilt: gaps %.2f %% (own last frame %.2f %%, from the picture %.2f %%, nothing %.2f %%); own last frame "
         "agrees: depth %.1f %%, colour %.1f %% (capture swap %d)", g_rcRbEye,
         100.0 * (n[1] + n[2] + n[3]) / all, 100.0 * n[2] / all, 100.0 * n[1] / all, 100.0 * n[3] / all,
@@ -1383,6 +1415,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aerside")) {
             g_rcNoSide = v == 0;
             LOG("Fast AER: camera side check %d", v);
+        } else if (!strcmp(cmd, "aercapab")) {
+            g_rcCapAb = v != 0;
+            LOG("Fast AER: capture label check %d", v);
         } else if (!strcmp(cmd, "aercapcheck")) {
             g_rcNoCapCheck = v == 0;
             LOG("Fast AER: capture eye check %d", v);
