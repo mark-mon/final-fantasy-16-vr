@@ -343,6 +343,7 @@ static_assert(sizeof(ReconConstants) == 24 * 16 && sizeof(ReconConstants) <= kCb
 ID3D12RootSignature* g_rcRoot = nullptr;
 std::atomic<float> g_rcClip{10.f};
 std::atomic<bool> g_rcNoSide{false};  // dev aerside 0: no camera-side check (to reproduce the wrong phase)
+std::atomic<bool> g_rcNoCapFlip{false};  // dev aercapflip 0: the side check flips the cameras only (res370 / 371)
 std::atomic<int> g_rcHeld{1};  // held picture first (dev aerheld: 0 off, 1 still surfaces, 2 / 3 also slow movers, +/- motion)
 std::atomic<bool> g_rcClosed{true};   // dotted depth (hair, ropes) closed for the forward splat (dev aerclosed)  // run 376: wide (history of the same still surface kept whole; edge taps on above 2.5)  // smoothing: history clipped to rebuilt mean +- this many deviations (dev aerclip)
 enum { kRcClear, kRcForward, kRcLfMatch, kRcLfBlur, kRcResolve, kRcSeam, kRcTres, kRcPasses };
@@ -901,6 +902,13 @@ ID3D12Resource* Rebuild(int source, ID3D12Resource* srcColor, ID3D12Resource* hi
                         s_bad = 0;
                         s_cool = 60;
                         cam_prev::FlipAltPhase("the drawn eye's camera was on the other eye's side");
+                        // the captures (depth, vectors) were filed under the same wrong eye as the cameras (test 384 /
+                        // user log Dec 9: after the camera flip alone the drawn eye's depth was the other eye's -
+                        // outlines of characters and near things doubled every other frame): flip them with it
+                        if (!g_rcNoCapFlip.load()) {
+                            g_capSwap ^= 1;
+                            LOG("Fast AER: captures filed under the other eye too (capture swap %d)", g_capSwap.load());
+                        }
                     }
                 } else if (r > 0.6f && r < 1.6f) s_bad = 0;
             }
@@ -1319,6 +1327,9 @@ void Poll() {
         } else if (!strcmp(cmd, "aerside")) {
             g_rcNoSide = v == 0;
             LOG("Fast AER: camera side check %d", v);
+        } else if (!strcmp(cmd, "aercapflip")) {
+            g_rcNoCapFlip = v == 0;
+            LOG("Fast AER: capture flip with the camera phase %d", v);
         } else if (!strcmp(cmd, "aerflip")) {
             cam_prev::FlipAltPhase("dev aerflip");
         } else if (!strcmp(cmd, "aerheld")) {
