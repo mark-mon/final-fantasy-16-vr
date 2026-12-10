@@ -45,15 +45,15 @@ rendering a game twice per frame.
 
 ## Install
 
-1. Download `FF16VR-0.9.2.zip` from the [Releases](../../releases) page.
+1. Download `FF16VR-0.9.4.zip` from the [Releases](../../releases) page.
 2. Extract `dinput8.dll` and `openxr_loader.dll` into the game folder, next to `ffxvi.exe`
    (for example `...\steamapps\common\FINAL FANTASY XVI\`). The mod writes `config.txt` on first start.
 3. Start SteamVR, then start the game from Steam as usual.
 
 To uninstall, delete those two files, `config.txt` and `ff16vr.log`.
 
-Upgrading from 0.9.0: replace the two DLLs; your `config.txt` and menu settings are kept. The ghosting fix is on
-by default in 0.9.2 (the setting is now `DlssGhostingFixV2`; the old `DlssGhostingFix` line is ignored).
+Upgrading: replace the two DLLs; your `config.txt` and menu settings are kept. (From 0.9.0: the ghosting fix is on
+by default since 0.9.2; the setting is now `DlssGhostingFixV2`, the old `DlssGhostingFix` line is ignored.)
 
 If you use other mods that ship their own `dinput8.dll` (ASI loaders), see `LoadAsiPlugins` / `ChainLoad` in
 `config.txt`.
