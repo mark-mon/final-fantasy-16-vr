@@ -4,16 +4,16 @@ A VR mod for the PC version of **Final Fantasy XVI**. It renders the game in ful
 OpenXR (SteamVR), puts the HUD and menus on panels in front of you, and fixes the image problems that come from
 rendering a game twice per frame.
 
-**Version 0.9.3 (beta).**
+**Version 0.9.4 (beta).**
 
 ## Features
 
 - **Native stereo:** in gameplay each eye is rendered from its own position, with head tracking (rotation and
   position).
-- **Stereo Rebuild (alternate-eye rendering, "Fast AER"):** much faster full frame AER, but may have some artifacts. One eye is rendered per frame, alternating; the
-  other eye is rebuilt from it with depth (AER-infill, from GOTGVR's Stereo Recon by
-  [BerZerker96](https://github.com/BerZerker96)). Gaps behind objects are filled from that eye's own last real frame.
-  Pick "Stereo Rebuild" as the VR mode in the menu; Native is unchanged.
+- **Stereo Rebuild (alternate-eye rendering):** close to twice the frame rate of Native. One eye is rendered per
+  frame, alternating; the other eye is rebuilt from it with depth (AER-infill, from GOTGVR's Stereo Recon by
+  [BerZerker96](https://github.com/BerZerker96)), using that eye's own last real frame wherever it shows the same
+  surface. Pick "Stereo Rebuild" as the VR mode in the menu; Native is unchanged.
 - **Flat screen for everything else:** menus, loading screens and cutscenes without a gameplay camera are shown on a
   large virtual screen. The opening cinematic of a new game also plays on the screen.
 - **HUD on its own panel**, fixed in the room or following your head, in place of being painted into the 3D view.
@@ -27,7 +27,11 @@ rendering a game twice per frame.
   and the soft textures of rendering a game twice per frame, with DLSS and with FSR 3.
 - **Foveated DLSS:** DLSS only on the centre of each eye (eye-tracked on headsets that support it), the rest upscaled
   with a light TAA. A large performance gain with DLSS.
-- **Image options:** DLSS model (preset) choice, sharpening, texture LOD bias, field-of-view scale.
+- **Frame limit:** holds the game to a steady 1/1, 1/2 or 1/3 of the headset's refresh (90 / 45 / 30 fps at 90 Hz).
+- **Enhancements page:** FXAA, sharpening (LumaSharpen) and colour filters (exposure, contrast, gamma, levels,
+  saturation, vibrance, colour temperature, RGB) on the headset image; the HUD and menu are not affected.
+- **Image options:** DLSS model (preset) choice, texture LOD bias, field-of-view scale.
+- **Headset video recorder:** "Record 30 seconds video" (Game page) saves both eyes as an MP4 for bug reports.
 - **In-headset settings menu** for all of the above.
 - **Game patches:** uncapped cutscene frame rate, no depth of field, no cinematic vignette / film grain / chromatic
   aberration.
@@ -79,11 +83,15 @@ missing). The main ones:
 
 | Setting | Default | What it does |
 |---|---|---|
-| VR mode | Native | Flat (game on a screen), Mono (head-tracked, same image in both eyes) or Native (stereo). |
+| VR mode | Native | Flat (game on a screen), Mono (head-tracked, same image in both eyes), Native (stereo) or Stereo Rebuild (one eye rendered per frame, the other rebuilt: much faster). |
+| Stereo Rebuild smoothing | 1.00 | Stereo Rebuild: how much of each eye's own last real frame is blended into its rebuilt frames (steadier fine detail). 0 = off. |
+| Frame limit | Off | Off: as fast as the headset allows. Full / Half / Third: a steady headset refresh / 1, 2 or 3 (90 / 45 / 30 at 90 Hz); SteamVR fills the in-between frames at Half / Third. In Stereo Rebuild one frame is one eye. |
 | Render resolution | 1.00 | Per-eye resolution relative to the headset's recommended size. Lower is faster. |
 | DLSS ghosting fix (`DlssGhostingFixV2`) | on | Per-eye DLSS / FSR history, camera history, jitter and rebuilt motion vectors. Removes the halo around characters. |
 | DLSS model | Default | DLSS preset: K (quality), M (fast), L (Ultra Performance), J. Needs DLSS 310+. |
-| Sharpening | 0 | LumaSharpen on the headset image. 0 = off; any value above 0 sharpens (never blurs). 0.65 is the LumaSharpen shader's original default, 1–1.5 is a good range for DLSS Performance; up to 5. |
+| Sharpen (Enhancements) | 0 | LumaSharpen on the headset image. 0 = off; any value above 0 sharpens (never blurs). 0.65 is the LumaSharpen shader's original default, 1–1.5 is a good range for DLSS Performance; up to 5. |
+| Anti-aliasing (Enhancements) | Game | Game: the game's own (DLSS / TAA). FXAA: also smooths the remaining edges. |
+| Colour filters (Enhancements) | neutral | Exposure, contrast, gamma, black / white levels, saturation, vibrance, colour temperature, red / green / blue. "Colour filters on" compares, "Reset all enhancements" restores neutral. |
 | Texture sharpness | 0 | Texture LOD bias (negative = sharper textures). |
 | Foveated DLSS | on | DLSS on the centre of each eye only (size 0.6), the rest with a light TAA. Big DLSS speed-up. |
 | Foveated rendering | off | Coarser shading towards the edges (variable rate shading). Gains little on top of Foveated DLSS. "Follow eye tracking" is off by default. |
@@ -94,6 +102,23 @@ missing). The main ones:
 
 `config.txt` only (no menu entry): `PositionTracking` (1), `PoseLatencyFrames` (1), `DisableMotionBlur` (1) and the
 start-up patches' details.
+
+## What's new in 0.9.4
+
+- **Stereo Rebuild** (VR mode): renders one eye per frame and rebuilds the other, close to twice the frame rate of
+  Native. In this release:
+  - The ghosting, doubled outlines and every-other-frame noise around characters and near objects are fixed. In about
+    half of all sessions each eye's camera and depth were filed under the other eye, so the rebuilt eye was drawn
+    from the wrong place or with the other eye's depth. The mod now checks both every frame and puts them right a
+    few seconds after gameplay starts (the log says "captures filed the other way" when it did).
+  - Each eye's own last real frame is used wherever it shows the same surface, so the image no longer switches
+    between that eye's look and the other eye's at 45 Hz.
+  - Smoothing (on by default), an edge guard for thin near objects, and closed depth for hair and ropes.
+- **Frame limit** (VR page): Off / Full / Half / Third of the headset's refresh.
+- **Enhancements page**: FXAA, Sharpen (moved here from the VR page; your value is kept) and colour filters, as in
+  the other VR mods' Filters page.
+- **Record 30 seconds video** (Game page): records the headset view to an MP4 with a log, for bug reports.
+- Menu: FF16-style theme for the in-headset panel.
 
 ## What's new in 0.9.3
 
@@ -129,6 +154,9 @@ Stability release: fixes the likely causes of the bluescreens (0x139) some playe
 - Native stereo roughly doubles the rendering cost; expect lower frame rates than flat play.
 - With the DLSS ghosting fix off, a faint halo is visible around characters with DLSS / FSR.
 - Frame generation (DLSS-G / FSR FG) is not supported; keep it off.
+- Stereo Rebuild: for the first few seconds of gameplay after a load you may see ghosting around characters while the
+  mod works out which eye's camera and depth it has; it then clears. Things very close to the camera (under ~35 cm)
+  are pushed back in depth and can look flat or noisy.
 
 ## Troubleshooting
 
@@ -161,8 +189,9 @@ Source layout:
 - [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK) headers and loader — Apache 2.0.
 - [RenderDoc](https://renderdoc.org) in-app API header — MIT license.
 - [MinHook](https://github.com/TsudaKageyu/minhook) — BSD 2-clause (`third_party/minhook/LICENSE.txt`).
-- Fast AER (`src/recon.inc`): ported from GOTGVR's Stereo Recon v2 (AER-infill) by
+- Stereo Rebuild (`src/recon.inc`): ported from GOTGVR's Stereo Recon v2 (AER-infill) by
   [BerZerker96](https://github.com/BerZerker96) — GPL-3.0.
+- [FXAA 3.11](https://developer.nvidia.com/) by Timothy Lottes, NVIDIA — BSD 3-clause (`src/filters/LICENSE-FXAA.txt`).
 - Frame-warp shader (development mode only) derived from Rift Apart VR by scubasteve2365 — MIT (`third_party/riftapartvr/LICENSE`).
 
 ## License
